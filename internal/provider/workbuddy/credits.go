@@ -371,6 +371,18 @@ func (p *Provider) FetchModelsDynamic(c *Credential) ([]string, error) {
 	base := p.chatBaseFor(c)
 	entData := p.getJSONAsAccount(base+"/console/enterprises/personal/models", c)
 	v3Data := p.getJSONAsAccount(base+"/v3/config", c)
+	// 诊断：记录两路原始响应头 300 字节，定位凭据/头组问题。
+	for label, data := range map[string][]byte{"ent": entData, "v3": v3Data} {
+		if data == nil {
+			log.Printf("DEBUG models %s: nil（HTTP 非 200 或网络失败）", label)
+		} else {
+			preview := string(data)
+			if len(preview) > 300 {
+				preview = preview[:300]
+			}
+			log.Printf("DEBUG models %s: %s", label, preview)
+		}
+	}
 	if entData == nil && v3Data == nil {
 		return nil, fmt.Errorf("企业端点与 /v3/config 均不可达")
 	}
@@ -406,6 +418,20 @@ func parseModelPayload(raw []byte, realm string) (ids []string, items map[string
 	items = map[string]modelItem{}
 	if len(raw) == 0 {
 		return nil, items
+	}
+	// 拆信封：{"code":0,"data":...} → data；已拆过/裸形态直接用。
+	var envelope struct {
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &envelope) == nil && envelope.Data != nil && len(envelope.Data) > 0 {
+		// 只有当 data 字段存在且 raw 顶层含 code/msg 时才拆（窄表数组形态没有）
+		var probeCode map[string]any
+		if json.Unmarshal(raw, &probeCode) == nil {
+			if _, hasCode := probeCode["code"]; hasCode {
+				raw = envelope.Data
+			}
+		}
 	}
 	var probe any
 	if json.Unmarshal(raw, &probe) != nil {
@@ -472,8 +498,8 @@ func parseModelPayload(raw []byte, realm string) (ids []string, items map[string
 	}
 	var out []string
 	for _, id := range ids {
-		item, ok := items[id]
-		if !ok || item.Disabled || isNonChatModel(id, item.MaxOutputTokens) {
+		// 白名单 id 可能不在 data.models（该字段可为 null）：直接收录。
+		if item, ok := items[id]; ok && (item.Disabled || isNonChatModel(id, item.MaxOutputTokens)) {
 			continue
 		}
 		out = append(out, id)
