@@ -28,15 +28,26 @@ type modelProbeState struct {
 	fetched  time.Time
 	lastFail time.Time
 	probing  bool
+	lastRaw  []byte
 }
 
-// builtinResponse 是 /v1/model/builtin 响应（宽容解析）。
+// builtinResponse 是 /v1/model/builtin 响应（真实上游形态：builtinModels[].model_id）。
 type builtinResponse struct {
+	Count         int `json:"count"`
+	BuiltinModels []struct {
+		ModelID       string `json:"model_id"`
+		ModelName     string `json:"model_name"`
+		ModelCategory string `json:"model_category"`
+		Enable        *bool  `json:"enable"`
+		DisplayEnable *bool  `json:"display_enabled"`
+		Provider      string `json:"provider"`
+		ChannelSource string `json:"channel_source"`
+	} `json:"builtinModels"`
+	// 兼容旧解析形态
 	Models []struct {
 		ID     string `json:"id"`
 		Enable *bool  `json:"enable"`
 	} `json:"models"`
-	// 某些版本直接返回数组形态的包装
 	Data []struct {
 		ID     string `json:"id"`
 		Enable *bool  `json:"enable"`
@@ -75,6 +86,13 @@ func (p *Provider) probeModelsCacheHit() ([]string, bool) {
 		return nil, false
 	}
 	return p.probe.models, true
+}
+
+// ProbeRawForTesting 返回最近一次探测的原始响应体（诊断用）。
+func (p *Provider) ProbeRawForTesting() []byte {
+	p.probe.mu.Lock()
+	defer p.probe.mu.Unlock()
+	return p.probe.lastRaw
 }
 
 // probeModels 发起探测并写缓存。
@@ -135,6 +153,9 @@ func (p *Provider) probeModels() ([]string, error) {
 		p.recordProbeFail()
 		return nil, err
 	}
+	p.probe.mu.Lock()
+	p.probe.lastRaw = raw
+	p.probe.mu.Unlock()
 	var br builtinResponse
 	if err := json.Unmarshal(raw, &br); err != nil {
 		p.recordProbeFail()
@@ -149,6 +170,13 @@ func (p *Provider) probeModels() ([]string, error) {
 			return
 		}
 		out = append(out, "ca-"+id)
+	}
+	for _, m := range br.BuiltinModels {
+		id := m.ModelID
+		if id == "" {
+			id = m.ModelName
+		}
+		appendModel(id, m.Enable)
 	}
 	for _, m := range br.Models {
 		appendModel(m.ID, m.Enable)

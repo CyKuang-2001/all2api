@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -101,10 +102,67 @@ func aesGCMDecrypt(key, raw []byte) ([]byte, error) {
 
 // ReadDesktopSession 读取并解密 CodeArts Agent 的登录会话（仅 Windows）。
 // 只读取，不回写 IDE 数据库。
+// 优先新版格式：<user_data>/secretStorage/<sha256>.enc（base64(v10 AES-GCM)）；
+// 回退旧版格式：<user_data>/User/globalStorage/state.vscdb 的 secret storage 条目。
 func ReadDesktopSession(userDataDir string) (*Session, error) {
 	if userDataDir == "" {
 		return nil, errors.New("user_data_dir 不能为空")
 	}
+	key, err := localStateKey(userDataDir)
+	if err != nil {
+		return nil, err
+	}
+	// 新版：secretStorage 目录下的 .enc 文件。
+	if s, err := readSecretStorageV2(userDataDir, key); err == nil {
+		return s, nil
+	}
+	// 旧版：state.vscdb。
+	return readStateVscdb(userDataDir, key)
+}
+
+// readSecretStorageV2 读取新版 secretStorage 目录。逐个解密 .enc 文件，
+// 返回第一个能解析出桌面 V2 会话凭据的条目。
+func readSecretStorageV2(userDataDir string, masterKey []byte) (*Session, error) {
+	dir := filepath.Join(userDataDir, "secretStorage")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("secretStorage 目录不可读: %w", err)
+	}
+	var lastErr error
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".enc") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		decoded, err := base64.StdEncoding.DecodeString(string(raw))
+		if err != nil {
+			decoded = raw // 兼容直接二进制形态
+		}
+		plain, err := aesGCMDecrypt(masterKey, decoded)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		s, err := parseDesktopV2(plain)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		s.SourcePath = "" // DPAPI 来源不写回
+		return s, nil
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("secretStorage 中无有效登录会话: %w", lastErr)
+	}
+	return nil, errors.New("secretStorage 中未找到 .enc 条目")
+}
+
+// readStateVscdb 读取旧版 state.vscdb 的 secret storage 条目。
+func readStateVscdb(userDataDir string, masterKey []byte) (*Session, error) {
 	dbPath := filepath.Join(userDataDir, "User", "globalStorage", "state.vscdb")
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, fmt.Errorf("state.vscdb 不存在: %w", err)
@@ -126,11 +184,7 @@ func ReadDesktopSession(userDataDir string) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("查询 state.vscdb 失败: %w", err)
 	}
-	key, err := localStateKey(userDataDir)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := decryptSecretPayload(key, encoded)
+	plain, err := decryptSecretPayload(masterKey, encoded)
 	if err != nil {
 		return nil, err
 	}

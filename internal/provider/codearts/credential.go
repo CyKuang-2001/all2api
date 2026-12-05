@@ -249,6 +249,73 @@ func nested(m map[string]any, key string) map[string]any {
 	return nil
 }
 
+// parseDesktopV2 解析新版 CodeArts 桌面端（secretStorage）明文 JSON：
+// {"session":{camelCase 凭据},"loginContext":{pkcePair,dpopKeyPair}}。
+// dpopKeyPair.privateKey 可能是字符串化的 JWK，自动解包。
+func parseDesktopV2(plain []byte) (*Session, error) {
+	var m map[string]any
+	if err := json.Unmarshal(plain, &m); err != nil {
+		return nil, err
+	}
+	sess := nested(m, "session")
+	lc := nested(m, "loginContext")
+	if sess == nil {
+		return nil, fmt.Errorf("缺少 session 字段")
+	}
+	s := &Session{raw: m}
+	s.AccountLabel = str(sess, "userName")
+	s.DomainID = str(sess, "domainId")
+	s.AccessKey = str(sess, "accessKey")
+	s.SecretKey = str(sess, "secretKey")
+	s.SecurityToken = str(sess, "securityToken")
+	s.AccessToken = str(sess, "accessToken")
+	s.RefreshToken = str(sess, "refreshToken")
+	if v := str(sess, "expiresAt"); v != "" {
+		if t, err := parseTime(v); err == nil {
+			s.ExpiresAt = t
+		}
+	}
+	if s.ExpiresAt.IsZero() {
+		// expiresAt 可能是数字时间戳（毫秒/秒）
+		if v, ok := sess["expiresAt"].(float64); ok && v > 0 {
+			if v > 1e12 {
+				s.ExpiresAt = time.UnixMilli(int64(v))
+			} else {
+				s.ExpiresAt = time.Unix(int64(v), 0)
+			}
+		}
+	}
+	if s.ExpiresAt.IsZero() {
+		s.ExpiresAt = time.Now().Add(DefaultCredentialTTL)
+	}
+	if lc != nil {
+		s.CodeVerifier = str(nested(lc, "pkcePair"), "codeVerifier")
+		if pair := nested(lc, "dpopKeyPair"); pair != nil {
+			s.DPoPPrivateJWK = unwrapJWK(pair["privateKey"])
+			s.DPoPPublicJWK = unwrapJWK(pair["publicKey"])
+		}
+	}
+	if s.AccessKey == "" || s.SecretKey == "" {
+		return nil, fmt.Errorf("desktop v2 缺少 accessKey/secretKey")
+	}
+	return s, nil
+}
+
+// unwrapJWK 把字符串化 JWK 解包为 RawMessage；已是对象则原样序列化。
+func unwrapJWK(v any) json.RawMessage {
+	switch t := v.(type) {
+	case string:
+		if t == "" {
+			return nil
+		}
+		return json.RawMessage(t)
+	case map[string]any:
+		return marshalRaw(t)
+	default:
+		return nil
+	}
+}
+
 // marshalRaw 把任意值重新序列化为 RawMessage。
 func marshalRaw(v any) json.RawMessage {
 	if v == nil {

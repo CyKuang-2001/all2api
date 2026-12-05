@@ -38,8 +38,19 @@ func streamFrames(r io.Reader, emit func(*protocol.StreamChunk) error) (frames i
 			return frames, fmt.Errorf("读取上游流失败: %w", readErr)
 		}
 		line = strings.TrimRight(line, "\r\n")
+		// 兼容 "data: {...}" 与 "data:{...}" 两种形态（真实上游为无空格形态）。
+		var payload string
 		if strings.HasPrefix(line, "data: ") {
-			payload := strings.TrimPrefix(line, "data: ")
+			payload = strings.TrimPrefix(line, "data: ")
+		} else if strings.HasPrefix(line, "data:") {
+			payload = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		} else {
+			if readErr == io.EOF {
+				break
+			}
+			continue
+		}
+		{
 			if payload == "[DONE]" {
 				break
 			}
