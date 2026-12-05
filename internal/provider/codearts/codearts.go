@@ -1,7 +1,6 @@
 package codearts
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,8 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/protocol"
@@ -90,14 +87,6 @@ func (p *Provider) doChat(ctx context.Context, s *Session, publicModel string, r
 	if err := applyHeaders(httpReq, signed); err != nil {
 		return nil, err
 	}
-	// 诊断记录已发头
-	chatRawMu.Lock()
-	var sb strings.Builder
-	for k, v := range signed {
-		sb.WriteString(k + "=" + v + "\n")
-	}
-	lastHeadersForTest = sb.String()
-	chatRawMu.Unlock()
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("上游请求失败: %w", err)
@@ -135,14 +124,7 @@ func (p *Provider) Chat(ctx context.Context, model string, req *protocol.ChatReq
 		return nil, err
 	}
 	defer resp.Body.Close()
-	// 诊断记录：Tee 到内存（截断 64KiB），不影响聚合。
-	var tee bytes.Buffer
-	teeReader := io.TeeReader(io.LimitReader(resp.Body, 64<<10), &tee)
-	out, aggErr := aggregate(teeReader, model)
-	chatRawMu.Lock()
-	chatRawForTest = tee.Bytes()
-	chatRawMu.Unlock()
-	return out, aggErr
+	return aggregate(resp.Body, model)
 }
 
 // ChatStream 执行流式聊天，逐块透传；对外模型名统一为公开名。
@@ -175,32 +157,6 @@ func (p *Provider) pickSession() (*Session, error) {
 		return nil, fmt.Errorf("没有可用的 CodeArts 凭据（请在 auth_dir 放置凭据或配置 user_data_dir）")
 	}
 	return p.creds[0], nil
-}
-
-// SetSessionsForTesting 供验证脚本注入凭据；生产代码不得调用。
-func (p *Provider) SetSessionsForTesting(s []*Session) { p.creds = s }
-
-// chatRawMu 保护诊断字段。
-var chatRawMu sync.Mutex
-
-// chatRawForTest 最近一次聊天响应体（诊断用）。
-var chatRawForTest []byte
-
-// ChatRawForTesting 返回最近一次聊天响应体（诊断用）。
-func (p *Provider) ChatRawForTesting() []byte {
-	chatRawMu.Lock()
-	defer chatRawMu.Unlock()
-	return chatRawForTest
-}
-
-// lastHeadersForTest 最近一次聊天发送的头（诊断用）。
-var lastHeadersForTest string
-
-// LastHeadersForTesting 返回最近一次聊天发送的头（诊断用）。
-func (p *Provider) LastHeadersForTesting() string {
-	chatRawMu.Lock()
-	defer chatRawMu.Unlock()
-	return lastHeadersForTest
 }
 
 // UpstreamError 是上游错误。

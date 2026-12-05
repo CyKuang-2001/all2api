@@ -1,5 +1,8 @@
-// 一次性真实验证脚本（不属于生产代码，用后即删，不提交）。
+//go:build windows
+
+// 一次性真实验证脚本（不属于生产代码，Windows 专属——需 DPAPI 读取凭据）。
 // 用途：验证 DPAPI 凭据读取 → 模型探测 → 最小聊天。
+// 运行：bin/verify-live.exe（设 VERIFY_CHAT=1 才会真实聊天消耗积分）。
 package main
 
 import (
