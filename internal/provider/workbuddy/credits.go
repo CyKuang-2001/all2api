@@ -5,6 +5,7 @@ package workbuddy
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"strings"
@@ -85,6 +86,10 @@ func (p *Provider) FetchCreditsFor(c *Credential) CreditsResult {
 		if env.Code != 0 {
 			return CreditsResult{OK: false, Message: fmt.Sprintf("查询失败 code=%d", env.Code)}
 		}
+		// 诊断：列出套餐明细（临时）
+		if accounts := extractAccountsRaw(env.Data); accounts != nil {
+			logPricingDebug(c.UID, accounts)
+		}
 		total, expiries, perr := parseResourceAccounts(env.Data)
 		if perr != "" {
 			return CreditsResult{OK: false, Message: perr}
@@ -130,16 +135,19 @@ func (p *Provider) applyBillingHeaders(req *http.Request, c *Credential) {
 	}
 }
 
-// parseResourceAccounts 解析套餐数组（逐层拆信封）并按上游口径求和。
+// parseResourceAccounts 解析套餐数组（逐层拆信封，严格对齐参考 _extract_resource_accounts）。
+// 修复：遍历只走单一路径下钻，杜绝多层级重复累计；结果按套餐键去重。
 func parseResourceAccounts(data json.RawMessage) (float64, []expiryItem, string) {
 	if len(data) == 0 {
 		return 0, nil, "响应结构无法识别"
 	}
-	cur := any(map[string]any{})
-	if json.Unmarshal(data, &cur) != nil {
+	var root any
+	if json.Unmarshal(data, &root) != nil {
 		return 0, nil, "响应结构无法识别"
 	}
+	cur := root
 	var accounts []map[string]any
+	found := false
 	for depth := 0; depth < 4; depth++ {
 		switch v := cur.(type) {
 		case map[string]any:
@@ -149,18 +157,19 @@ func parseResourceAccounts(data json.RawMessage) (float64, []expiryItem, string)
 						accounts = append(accounts, m)
 					}
 				}
-				break
-			}
-			unwrapped := false
-			for _, key := range []string{"Response", "Data", "data", "response"} {
-				if next, ok := v[key]; ok {
-					cur = next
-					unwrapped = true
-					break
+				found = true
+			} else {
+				unwrapped := false
+				for _, key := range []string{"Response", "Data", "data", "response"} {
+					if next, ok := v[key]; ok {
+						cur = next
+						unwrapped = true
+						break
+					}
 				}
-			}
-			if !unwrapped {
-				return 0, nil, "响应结构无法识别"
+				if !unwrapped {
+					return 0, nil, "响应结构无法识别"
+				}
 			}
 		case []any:
 			for _, a := range v {
@@ -168,16 +177,29 @@ func parseResourceAccounts(data json.RawMessage) (float64, []expiryItem, string)
 					accounts = append(accounts, m)
 				}
 			}
-			depth = 4 // 终止
+			found = true
 		default:
 			return 0, nil, "响应结构无法识别"
 		}
+		if found {
+			break
+		}
 	}
-	// 与上游同序：逐套餐钳负值再累加。
+	if !found {
+		return 0, nil, "响应结构无法识别"
+	}
+	// 与上游同序：逐套餐钳负值再累加；同套餐（同 CycleEndTime+同额度）去重，
+	// 防止上游/信封重复列套餐导致余额翻倍。
 	var total float64
 	var expiries []expiryItem
+	seen := map[string]bool{}
 	for _, item := range accounts {
 		remain := packageRemain(item)
+		key := fmt.Sprintf("%v|%v|%v", item["CycleEndTime"], item["CapacityRemain"], item["CapacitySize"])
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		total += remain
 		if remain > 0 {
 			if at := packageExpiry(item); at != nil {
@@ -189,6 +211,60 @@ func parseResourceAccounts(data json.RawMessage) (float64, []expiryItem, string)
 		expiries[i], expiries[j] = expiries[j], expiries[i]
 	}
 	return roundCredits(total), expiries, ""
+}
+
+// extractAccountsRaw 按参考信封逻辑取原始套餐数组（诊断用）。
+func extractAccountsRaw(data json.RawMessage) []map[string]any {
+	var root any
+	if json.Unmarshal(data, &root) != nil {
+		return nil
+	}
+	cur := root
+	for depth := 0; depth < 4; depth++ {
+		switch v := cur.(type) {
+		case map[string]any:
+			if accs, ok := v["Accounts"].([]any); ok {
+				var out []map[string]any
+				for _, a := range accs {
+					if m, ok := a.(map[string]any); ok {
+						out = append(out, m)
+					}
+				}
+				return out
+			}
+			next := false
+			for _, key := range []string{"Response", "Data", "data", "response"} {
+				if v2, ok := v[key]; ok {
+					cur = v2
+					next = true
+					break
+				}
+			}
+			if !next {
+				return nil
+			}
+		case []any:
+			var out []map[string]any
+			for _, a := range v {
+				if m, ok := a.(map[string]any); ok {
+					out = append(out, m)
+				}
+			}
+			return out
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// logPricingDebug 打积分明细日志（定位余额偏差用，临时诊断）。
+func logPricingDebug(uid string, accounts []map[string]any) {
+	for i, item := range accounts {
+		log.Printf("DEBUG credits uid=%s 套餐[%d]: End=%v CapacityRemain=%v CycleRemain=%v CycleSize=%v",
+			MaskUID(uid), i, item["CycleEndTime"], item["CapacityRemain"],
+			item["CycleCapacityRemain"], item["CycleCapacitySize"])
+	}
 }
 
 func num(item map[string]any, key string) float64 {
@@ -237,46 +313,215 @@ func roundCredits(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-// FetchModelsDynamic 拉取账号可用 CLI 模型清单（真实上游，替代写死列表）。
-// 端点：GET {chat}/v2/models（账号维度清单）。
-func (p *Provider) FetchModelsDynamic(c *Credential) ([]string, error) {
-	url := p.chatBaseFor(c) + "/v2/models"
+// getJSONAsAccount 以账号身份 GET（chat 域三段式 UA + 设备指纹头，对齐参考 _hdr）。
+func (p *Provider) getJSONAsAccount(url string, c *Credential) []byte {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	p.applyBillingHeaders(req, c) // 复用 billing 头（带身份）
+	origin := originFor(c)
+	h := req.Header
+	h.Set("Content-Type", "application/json")
+	h.Set("Accept", "application/json")
+	if c.Realm == "global" {
+		h.Set("Accept-Language", "en-US")
+	} else {
+		h.Set("Accept-Language", "zh-CN")
+	}
+	h.Set("X-Requested-With", "XMLHttpRequest")
+	h.Set("X-CodeBuddy-Request", "1")
+	h.Set("User-Agent", p.userAgentFor(c))
+	h.Set("Origin", origin)
+	h.Set("Referer", origin+"/")
+	if c.AccessToken != "" {
+		h.Set("Authorization", "Bearer "+c.AccessToken)
+	}
+	if c.UID != "" {
+		h.Set("X-Machine-ID", stableID(c.UID, "machine"))
+		h.Set("X-Session-ID", stableID(c.UID, "session"))
+	}
 	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return nil, err
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("模型清单 HTTP %d", resp.StatusCode)
-	}
-	var env struct {
-		Code int `json:"code"`
-		Data struct {
-			Models []struct {
-				ID       string `json:"id"`
-				Disabled bool   `json:"disabled"`
-			} `json:"models"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
-		return nil, err
-	}
-	if env.Code != 0 {
-		return nil, fmt.Errorf("模型清单 code=%d", env.Code)
-	}
-	var out []string
-	for _, m := range env.Data.Models {
-		if m.ID != "" && !m.Disabled {
-			out = append(out, m.ID)
+	buf := make([]byte, 0, 8192)
+	tmp := make([]byte, 4096)
+	for {
+		n, rerr := resp.Body.Read(tmp)
+		buf = append(buf, tmp[:n]...)
+		if rerr != nil {
+			break
+		}
+		if len(buf) > 4<<20 {
+			break
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("模型清单为空")
+	return buf
+}
+
+// FetchModelsDynamic 拉取账号可用模型清单（真实上游，替代写死列表）。
+// 协议对齐参考 fetch_models：两路取数合并——
+//  1. 企业端点：CN → GET {chat}/console/enterprises/personal/models（按 agents.cli 白名单过滤）
+//  2. /v3/config：GET {chat}/v3/config（全量，v3 条目为主、企业端点补缺）
+func (p *Provider) FetchModelsDynamic(c *Credential) ([]string, error) {
+	base := p.chatBaseFor(c)
+	entData := p.getJSONAsAccount(base+"/console/enterprises/personal/models", c)
+	v3Data := p.getJSONAsAccount(base+"/v3/config", c)
+	if entData == nil && v3Data == nil {
+		return nil, fmt.Errorf("企业端点与 /v3/config 均不可达")
 	}
-	return out, nil
+	// 各自解析为 id → 条目 与顺序；v3 在前、企业端点补缺（对齐参考合并口径）。
+	v3IDs, v3Items := parseModelPayload(v3Data, c.Realm)
+	entIDs, entItems := parseModelPayload(entData, c.Realm)
+	if len(v3IDs) == 0 && len(entIDs) == 0 {
+		return nil, fmt.Errorf("模型接口未返回任何可用模型")
+	}
+	merged := map[string]bool{}
+	var order []string
+	for _, src := range []([]string){v3IDs, entIDs} {
+		for _, id := range src {
+			if merged[id] {
+				continue
+			}
+			merged[id] = true
+			order = append(order, id)
+		}
+	}
+	_ = v3Items
+	_ = entItems
+	if len(order) == 0 {
+		return nil, fmt.Errorf("模型接口未返回任何可用模型")
+	}
+	return order, nil
+}
+
+// parseModelPayload 宽容解析两路响应为「id 列表」。
+// CN 企业端点按 agents 里 name=cli 的 models 白名单过滤；v3/窄表全量。
+// disabled 条目与非对话模型（nes-/completion-/codewise- 前缀、tiny 输出、文生图）剔除。
+func parseModelPayload(raw []byte, realm string) (ids []string, items map[string]modelItem) {
+	items = map[string]modelItem{}
+	if len(raw) == 0 {
+		return nil, items
+	}
+	var probe any
+	if json.Unmarshal(raw, &probe) != nil {
+		return nil, items
+	}
+	// 窄表：data 直接是模型名字符串数组
+	if arr, ok := probe.([]any); ok {
+		for _, v := range arr {
+			if s, ok := v.(string); ok && s != "" {
+				items[s] = modelItem{ID: s}
+			}
+		}
+		return allEnabledIDs(items), items
+	}
+	obj, ok := probe.(map[string]any)
+	if !ok {
+		return nil, items
+	}
+	var cliIDs []string
+	if agents, ok := obj["agents"].([]any); ok && realm != "global" {
+		for _, ag := range agents {
+			if m, ok := ag.(map[string]any); ok && m["name"] == "cli" {
+				if ids, ok := m["models"].([]any); ok {
+					for _, x := range ids {
+						if s, ok := x.(string); ok && s != "" {
+							cliIDs = append(cliIDs, s)
+						}
+					}
+				}
+				break
+			}
+		}
+	}
+	if models, ok := obj["models"].([]any); ok {
+		for _, mv := range models {
+			m, ok := mv.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := m["id"].(string)
+			if id == "" {
+				continue
+			}
+			reasoning, _ := m["reasoning"].(map[string]any)
+			efforts := []string{}
+			if effs, ok := reasoning["supportedEfforts"].([]any); ok {
+				for _, e := range effs {
+					if s, ok := e.(string); ok && s != "" {
+						efforts = append(efforts, s)
+					}
+				}
+			}
+			de, _ := reasoning["defaultEffort"].(string)
+			items[id] = modelItem{
+				ID: id, Disabled: m["disabled"] == true,
+				MaxOutputTokens: asInt(m["maxOutputTokens"]),
+				DefaultEffort:   de, Efforts: efforts,
+			}
+		}
+	}
+	ids = cliIDs // CN 用白名单；空则回落全量未禁用
+	if len(ids) == 0 {
+		return allEnabledIDs(items), items
+	}
+	var out []string
+	for _, id := range ids {
+		item, ok := items[id]
+		if !ok || item.Disabled || isNonChatModel(id, item.MaxOutputTokens) {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out, items
+}
+
+func allEnabledIDs(items map[string]modelItem) []string {
+	var out []string
+	for id, item := range items {
+		if !item.Disabled && !isNonChatModel(id, item.MaxOutputTokens) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+type modelItem struct {
+	ID              string
+	Disabled        bool
+	MaxOutputTokens int
+	DefaultEffort   string
+	Efforts         []string
+}
+
+func asInt(v any) int {
+	switch t := v.(type) {
+	case float64:
+		return int(t)
+	case string:
+		var n int
+		if _, err := fmt.Sscanf(t, "%d", &n); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+// isNonChatModel 非对话模型剔除（对齐参考 _non_chat_model）。
+func isNonChatModel(id string, maxOutputTokens int) bool {
+	low := strings.ToLower(id)
+	for _, prefix := range []string{"nes-", "completion-", "codewise-"} {
+		if strings.HasPrefix(low, prefix) {
+			return true
+		}
+	}
+	if maxOutputTokens > 0 && maxOutputTokens <= 256 {
+		return true
+	}
+	return false
 }
