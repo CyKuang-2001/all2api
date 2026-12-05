@@ -15,6 +15,7 @@
 - 状态文件：默认 `./data/state.json`，目录不存在时自动创建。
 - echo Provider：`model: "echo"`，用于本地验证，不调用外部服务。
 - WorkBuddy Provider：配置文件中 `workbuddy.enable=true` 并放好凭据后，可调用 `wb-deepseek` 等模型；凭据放 `auth_dir`，不写入 state。
+- CodeArts Provider：配置文件中 `codearts.enable=true`；凭据支持三种来源——`auth_dir` 下的 AK/SK JSON、参考 session JSON，或 Windows 上 `user_data_dir` 自动读取 IDE 登录态。Docker/Linux 无法自动读取 IDE 登录态（DPAPI 仅 Windows），只能手工导入。模型名 `ca-<实际模型>`；启动用配置兜底清单，`/v1/models` 运行时优先探测上游 `/v1/model/builtin`。
 
 ## 当前目录
 

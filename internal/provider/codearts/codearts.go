@@ -2,10 +2,13 @@ package codearts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/protocol"
@@ -42,7 +45,7 @@ func New(cfg Config) (*Provider, error) {
 	var creds []*Session
 	if cfg.AuthDir != "" {
 		loaded, err := LoadCredentials(cfg.AuthDir)
-		if err != nil {
+		if err != nil && !os.IsNotExist(err) && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("加载 CodeArts 凭据失败: %w", err)
 		}
 		creds = loaded

@@ -13,6 +13,7 @@ import (
 	"github.com/CyKuang-2001/all2api/internal/domain"
 	"github.com/CyKuang-2001/all2api/internal/httpapi/inference"
 	"github.com/CyKuang-2001/all2api/internal/provider"
+	"github.com/CyKuang-2001/all2api/internal/provider/codearts"
 	"github.com/CyKuang-2001/all2api/internal/provider/workbuddy"
 	"github.com/CyKuang-2001/all2api/internal/storage"
 )
@@ -70,6 +71,34 @@ func Build(cfg config.Config) (*Application, error) {
 		}
 		if err := store.Save(st); err != nil {
 			return nil, fmt.Errorf("保存 WorkBuddy 模型状态失败: %w", err)
+		}
+	}
+	// CodeArts Provider 按配置启用；无凭据时也能启动（运行时模型探测失败会走配置兜底）。
+	if cfg.CodeArts.Enable {
+		caCfg := codearts.Config{
+			Enable: cfg.CodeArts.Enable, AuthDir: cfg.CodeArts.AuthDir,
+			UserDataDir: cfg.CodeArts.UserDataDir,
+			Endpoint:    cfg.CodeArts.Endpoint, TokenEndpoint: cfg.CodeArts.TokenEndpoint,
+			Timeout: cfg.CodeArts.Timeout.Duration, Models: cfg.CodeArts.Models,
+			IdentityHeaders: cfg.CodeArts.IdentityHeaders,
+		}
+		ca, err := codearts.New(caCfg)
+		if err != nil {
+			return nil, fmt.Errorf("初始化 CodeArts provider 失败: %w", err)
+		}
+		if err := reg.Register(ca); err != nil {
+			return nil, fmt.Errorf("注册 CodeArts provider 失败: %w", err)
+		}
+		// 启动时只写配置兜底模型；不做网络探测，避免启动被上游拖慢或阻断。
+		for _, m := range caCfg.Models {
+			if !hasModel(st, m) {
+				st.Models = append(st.Models, domain.ModelEntry{
+					Name: m, Provider: ca.Name(), Actual: m, Enable: true,
+				})
+			}
+		}
+		if err := store.Save(st); err != nil {
+			return nil, fmt.Errorf("保存 CodeArts 模型状态失败: %w", err)
 		}
 	}
 	return &Application{
