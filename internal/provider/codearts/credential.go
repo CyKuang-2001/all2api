@@ -24,6 +24,9 @@ const (
 // DefaultCredentialTTL 是拿不到过期时间时的保守有效期（STS 约 2 小时）。
 const DefaultCredentialTTL = 110 * time.Minute
 
+// SecretItemKey 是 VS Code secret storage 中存放 CodeArts 登录会话的键。
+const SecretItemKey = `secret://{"extensionId":"huaweicloud.authentication","key":"HuaweiCloudSession"}`
+
 // Session 是归一化后的 CodeArts 凭据。
 type Session struct {
 	AccountLabel   string          `json:"account_label,omitempty"`

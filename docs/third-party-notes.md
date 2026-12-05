@@ -16,6 +16,17 @@
 - 实现使用本项目自己的结构、命名和测试。
 - 若未来必须迁移代码，需逐项记录来源、许可和授权范围。
 
+## 依赖引入记录
+
+- `modernc.org/sqlite v1.34.5`（Go 1.22 兼容版本，纯 Go 无 CGO）：仅用于 Windows 平台读取 CodeArts Agent 的 `state.vscdb`（SQLite）。标准库无 SQLite 解析器，自研解析器复杂且易错，故引入该库；Linux/Docker 构建不受影响（Windows 专属文件被 build tag 排除）。记录于 M3 Task 5。
+
+## M3 迁移记录（Apache-2.0 来源）
+
+以下文件从 `2951461586/CodeArts2API`（Apache-2.0）迁移，保留来源注记与 `internal/provider/codearts/third_party/LICENSE`：
+
+- `internal/provider/codearts/signer.go` / `signer_test.go`：SDK-HMAC-SHA256 签名算法与金标准向量，算法逐字节不变。
+- `internal/provider/codearts/dpop.go`：DPoP ES256 JWS 生成、JWK 解析与公钥派生。
+
 ## WorkBuddy 特别说明
 
 `workbuddy2api/README.md:374-395` 明确限制用途与再分发。公开版本的 WorkBuddy Provider 必须采用重写实现，避免复制其受限资源。
