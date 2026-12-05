@@ -1,0 +1,209 @@
+package workbuddy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/CyKuang-2001/all2api/internal/protocol"
+)
+
+// Provider 是 WorkBuddy 上游适配器。
+// 首版单账号轮转：每次请求取第一个可用凭据；不实现刷新与运营任务。
+type Provider struct {
+	cfg         Config
+	creds       []*Credential
+	httpClient  *http.Client
+	nextCredIdx int
+}
+
+// New 创建 WorkBuddy Provider。未启用或凭据为空时返回错误。
+func New(cfg Config) (*Provider, error) {
+	if cfg.ChatBaseCN == "" {
+		cfg.ChatBaseCN = defaultChatBaseCN
+	}
+	if cfg.ChatBaseGlobal == "" {
+		cfg.ChatBaseGlobal = defaultChatBaseGlobal
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 120 * time.Second
+	}
+	creds, err := LoadCredentials(cfg.AuthDir)
+	if err != nil {
+		return nil, fmt.Errorf("加载 WorkBuddy 凭据失败: %w", err)
+	}
+	if len(creds) == 0 {
+		return nil, fmt.Errorf("WorkBuddy 凭据目录为空: %s", cfg.AuthDir)
+	}
+	// 聊天使用无总超时的客户端；单次读取超时由 Transport + context 管。
+	tr := &http.Transport{
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: cfg.Timeout,
+	}
+	return &Provider{
+		cfg:        cfg,
+		creds:      creds,
+		httpClient: &http.Client{Transport: tr},
+	}, nil
+}
+
+// Name 返回 Provider 标识。
+func (p *Provider) Name() string { return "workbuddy" }
+
+// Models 返回 WorkBuddy 提供的模型名（首版固定）。
+func (p *Provider) Models() []string {
+	return []string{"wb-deepseek", "wb-claude", "wb-gpt"}
+}
+
+// pickCredential 轮转选择一个凭据。
+func (p *Provider) pickCredential() *Credential {
+	if len(p.creds) == 0 {
+		return nil
+	}
+	p.nextCredIdx = (p.nextCredIdx + 1) % len(p.creds)
+	return p.creds[p.nextCredIdx]
+}
+
+// doRequest 构造并发送上游请求，返回响应体。
+func (p *Provider) doRequest(ctx context.Context, req *protocol.ChatRequest, model string) (*http.Response, *Credential, []byte, error) {
+	c := p.pickCredential()
+	if c == nil {
+		return nil, nil, nil, fmt.Errorf("没有可用凭据")
+	}
+	body, err := prepareBody(req)
+	if err != nil {
+		return nil, c, nil, err
+	}
+	// 把公开模型名剥掉 workbuddy 前缀后发给上游。
+	actual := strings.TrimPrefix(model, "wb-")
+	upstreamBody := make(map[string]any)
+	if err := json.Unmarshal(body, &upstreamBody); err != nil {
+		return nil, c, nil, fmt.Errorf("解析请求体失败: %w", err)
+	}
+	upstreamBody["model"] = actual
+	body, err = json.Marshal(upstreamBody)
+	if err != nil {
+		return nil, c, nil, fmt.Errorf("重新序列化请求体失败: %w", err)
+	}
+	url := p.chatBaseFor(c) + chatPath
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, c, nil, fmt.Errorf("构造上游请求失败: %w", err)
+	}
+	if err := p.applyHeaders(httpReq, c, ""); err != nil {
+		return nil, c, nil, err
+	}
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, c, nil, fmt.Errorf("上游请求失败: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		kind := classify(resp.StatusCode, string(raw))
+		log.Printf("WARN workbuddy 上游错误 uid=%s status=%d kind=%s", MaskUID(c.UID), resp.StatusCode, kind)
+		return nil, c, raw, &UpstreamError{Kind: kind, Status: resp.StatusCode, Message: truncate(string(raw), 200)}
+	}
+	return resp, c, nil, nil
+}
+
+// Chat 执行非流式聊天（上游只给 SSE，本地聚合）。
+func (p *Provider) Chat(ctx context.Context, model string, req *protocol.ChatRequest) (*protocol.ChatResponse, error) {
+	resp, c, _, err := p.doRequest(ctx, req, model)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	wrapped := resp.Body
+	out, err := aggregate(wrapped, model)
+	if err != nil {
+		return nil, fmt.Errorf("聚合上游响应失败: %w", err)
+	}
+	_ = c
+	return out, nil
+}
+
+// ChatStream 执行流式聊天，逐块透传。
+func (p *Provider) ChatStream(ctx context.Context, model string, req *protocol.ChatRequest, emit func(*protocol.StreamChunk) error) error {
+	resp, _, _, err := p.doRequest(ctx, req, model)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _, _, frames, err := streamFrames(resp.Body, func(chunk *protocol.StreamChunk) error {
+		// 对外统一返回公开模型名，避免暴露上游内部型号。
+		chunk.Model = model
+		return emit(chunk)
+	})
+	if err != nil {
+		return err
+	}
+	if frames == 0 {
+		return fmt.Errorf("上游返回空流")
+	}
+	return nil
+}
+
+// truncate 限制字符串长度，用于日志与错误消息。
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}
+
+// UpstreamError 是上游错误。
+type UpstreamError struct {
+	Kind    string
+	Status  int
+	Message string
+}
+
+func (e *UpstreamError) Error() string {
+	return fmt.Sprintf("workbuddy upstream error: kind=%s status=%d message=%s", e.Kind, e.Status, e.Message)
+}
+
+// classify 按状态码与 body 分类上游错误（协议事实，简化版）。
+func classify(status int, body string) string {
+	lower := strings.ToLower(body)
+	if status == http.StatusPaymentRequired {
+		return "hard_credit"
+	}
+	if status == http.StatusTooManyRequests {
+		if strings.Contains(lower, "14018") {
+			return "hard_credit"
+		}
+		return "soft_rate"
+	}
+	if strings.Contains(lower, "11140") || strings.Contains(lower, "request illegal") {
+		return "account_fault"
+	}
+	if strings.Contains(lower, "11102") || strings.Contains(lower, "service info not found") {
+		return "model_blocked"
+	}
+	if strings.Contains(lower, "11115") || strings.Contains(lower, "prompt is too long") {
+		return "prompt_too_long"
+	}
+	if status == http.StatusUnauthorized || strings.Contains(lower, "12153") {
+		return "session_dead"
+	}
+	if status >= 500 {
+		return "server"
+	}
+	if status == http.StatusNotFound {
+		return "not_found"
+	}
+	if status == http.StatusBadRequest {
+		return "bad_params"
+	}
+	return "client"
+}

@@ -1,0 +1,146 @@
+// Package inference 实现 OpenAI 兼容推理接口。
+package inference
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/CyKuang-2001/all2api/internal/domain"
+	"github.com/CyKuang-2001/all2api/internal/protocol"
+	"github.com/CyKuang-2001/all2api/internal/provider"
+)
+
+// Handler 持有推理接口依赖。
+type Handler struct {
+	state    *domain.State
+	keys     []string
+	registry *provider.Registry
+}
+
+// New 创建推理 Handler。
+func New(state *domain.State, keys []string, registry *provider.Registry) *Handler {
+	return &Handler{state: state, keys: keys, registry: registry}
+}
+
+// Routes 返回已注册的路由。
+func (h *Handler) Routes() (http.Handler, error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/models", h.withAuth(h.models))
+	mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
+	return mux, nil
+}
+
+func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if len(h.keys) == 0 {
+			next(w, r)
+			return
+		}
+		authz := r.Header.Get("Authorization")
+		provided := strings.TrimPrefix(authz, "Bearer ")
+		if !strings.HasPrefix(authz, "Bearer ") ||
+			!h.matchKey(provided) {
+			protocol.WriteError(w, http.StatusUnauthorized, "invalid_request_error", "invalid api key")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (h *Handler) matchKey(provided string) bool {
+	matched := false
+	for _, k := range h.keys {
+		if k != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(k)) == 1 {
+			matched = true
+		}
+	}
+	return matched
+}
+
+func (h *Handler) models(w http.ResponseWriter, r *http.Request) {
+	data := make([]protocol.ModelEntry, 0, len(h.state.Models))
+	for _, m := range h.state.Models {
+		if !m.Enable {
+			continue
+		}
+		data = append(data, protocol.ModelEntry{
+			ID:      m.Name,
+			Object:  "model",
+			Created: 0,
+			OwnedBy: m.Provider,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(protocol.ModelList{Object: "list", Data: data})
+}
+
+func (h *Handler) resolve(name string) (domain.ModelEntry, bool) {
+	for _, m := range h.state.Models {
+		if m.Enable && m.Name == name {
+			return m, true
+		}
+	}
+	return domain.ModelEntry{}, false
+}
+
+func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
+	var req protocol.ChatRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err := dec.Decode(&req); err != nil {
+		protocol.WriteError(w, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("请求体解析失败: %v", err))
+		return
+	}
+	if req.Model == "" {
+		protocol.WriteError(w, http.StatusBadRequest, "invalid_request_error", "model 不能为空")
+		return
+	}
+	if len(req.Messages) == 0 {
+		protocol.WriteError(w, http.StatusBadRequest, "invalid_request_error", "messages 不能为空")
+		return
+	}
+	entry, ok := h.resolve(req.Model)
+	if !ok {
+		protocol.WriteError(w, http.StatusBadRequest, "invalid_request_error", "未知模型: "+req.Model)
+		return
+	}
+	p, ok := h.registry.Get(entry.Provider)
+	if !ok {
+		protocol.WriteError(w, http.StatusBadGateway, "server_error", "provider 未注册: "+entry.Provider)
+		return
+	}
+	if req.Stream {
+		h.stream(w, r, p, entry.Actual, &req)
+		return
+	}
+	resp, err := p.Chat(r.Context(), entry.Actual, &req)
+	if err != nil {
+		protocol.WriteError(w, http.StatusBadGateway, "server_error", err.Error())
+		return
+	}
+	protocol.WriteChatResponse(w, resp)
+}
+
+func (h *Handler) stream(w http.ResponseWriter, r *http.Request, p provider.Provider, model string, req *protocol.ChatRequest) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		protocol.WriteError(w, http.StatusInternalServerError, "server_error", "当前响应不支持流式输出")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	err := p.ChatStream(r.Context(), model, req, func(chunk *protocol.StreamChunk) error {
+		return protocol.WriteStreamChunk(w, flusher, chunk)
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", `{"message":"`+err.Error()+`"}`)
+		flusher.Flush()
+		return
+	}
+	protocol.WriteStreamDone(w, flusher)
+}

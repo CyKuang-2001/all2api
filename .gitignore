@@ -1,0 +1,23 @@
+# 运行产物
+/data/
+/bin/
+/dist/
+/artifacts/
+*.tmp
+*.log
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 凭据与本机状态
+auths/
+*.setup.json
+*.key
+*.pem
+state.json
+
+# 系统文件
+.DS_Store
+Thumbs.db

@@ -1,0 +1,10 @@
+data
+bin
+dist
+artifacts
+frontend/node_modules
+frontend/dist
+auths
+*.log
+*.tmp
+.git

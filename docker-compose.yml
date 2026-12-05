@@ -1,0 +1,13 @@
+services:
+  all2api:
+    build: .
+    image: all2api:local
+    container_name: all2api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18630:18630"
+    volumes:
+      - ./data:/app/data
+      - ./configs/config.example.json:/app/configs/config.example.json:ro
+    environment:
+      TZ: Asia/Shanghai
