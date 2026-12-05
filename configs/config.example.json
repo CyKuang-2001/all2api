@@ -14,5 +14,20 @@
     "user_agent": "",
     "device_token": "",
     "timeout": "120s"
+  },
+  "codearts": {
+    "enable": false,
+    "auth_dir": "./auths/codearts",
+    "user_data_dir": "",
+    "endpoint": "https://snap-access.cn-north-4.myhuaweicloud.com",
+    "token_endpoint": "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens",
+    "timeout": "120s",
+    "models": ["ca-glm-5.3", "ca-deepseek-v4.1-flash", "ca-openpangu-2.0-pro"],
+    "identity_headers": {
+      "plugin-name": "codemate_vscode",
+      "plugin-version": "26.9.902",
+      "ide-name": "VSCode",
+      "ide-version": "26.9.902"
+    }
   }
 }

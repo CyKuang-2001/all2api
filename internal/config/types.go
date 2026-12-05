@@ -48,7 +48,19 @@ type WorkBuddyConfig struct {
 	Timeout        Duration `json:"timeout"`
 }
 
-// Config 是 M2 启动配置。
+// CodeArtsConfig 是 CodeArts Provider 配置。
+type CodeArtsConfig struct {
+	Enable          bool              `json:"enable"`
+	AuthDir         string            `json:"auth_dir"`
+	UserDataDir     string            `json:"user_data_dir"`
+	Endpoint        string            `json:"endpoint"`
+	TokenEndpoint   string            `json:"token_endpoint"`
+	Timeout         Duration          `json:"timeout"`
+	Models          []string          `json:"models"`
+	IdentityHeaders map[string]string `json:"identity_headers"`
+}
+
+// Config 是 M3 启动配置。
 type Config struct {
 	Listen         string          `json:"listen"`
 	DataFile       string          `json:"data_file"`
@@ -56,6 +68,7 @@ type Config struct {
 	LogLevel       string          `json:"log_level"`
 	APIKeys        []string        `json:"api_keys"`
 	WorkBuddy      WorkBuddyConfig `json:"workbuddy"`
+	CodeArts       CodeArtsConfig  `json:"codearts"`
 }
 
 // Default 返回默认配置。
@@ -66,5 +79,16 @@ func Default() Config {
 		RequestTimeout: Duration{120 * time.Second},
 		LogLevel:       "info",
 		APIKeys:        []string{},
+		CodeArts: CodeArtsConfig{
+			Endpoint:      "https://snap-access.cn-north-4.myhuaweicloud.com",
+			TokenEndpoint: "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens",
+			Timeout:       Duration{120 * time.Second},
+			AuthDir:       "./auths/codearts",
+			Models:        []string{"ca-glm-5.3", "ca-deepseek-v4.1-flash", "ca-openpangu-2.0-pro"},
+			IdentityHeaders: map[string]string{
+				"plugin-name": "codemate_vscode", "plugin-version": "26.9.902",
+				"ide-name": "VSCode", "ide-version": "26.9.902",
+			},
+		},
 	}
 }
