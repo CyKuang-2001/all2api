@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
 import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount } from './api'
+import { afterLogin, currentRoute, navigate, requireAuthRoute, type Route } from './router'
 
 const loggedIn = ref(false)
 const state = ref<AdminState | null>(null)
@@ -12,21 +13,39 @@ const password = ref('')
 // 密钥表单
 const newKeyName = ref('')
 const newKeyValue = ref('')
-const page = ref<'keys' | 'models' | 'accounts'>('accounts')
+const page = ref<Route>('accounts')
 const showKey = ref<Record<string, boolean>>({})
 // 账号表单
 const accProvider = ref('workbuddy')
 const accName = ref('')
 const accCredential = ref('')
 
+// routeTo：侧边栏导航 + 浏览器前进后退都走这里。
+function routeTo(r: Route) {
+  page.value = r
+  navigate(r)
+}
+
+function onHashChange() {
+  const r = requireAuthRoute(loggedIn.value)
+  if (r !== null) page.value = r
+}
+
 async function load() {
   error.value = ''
   try {
     state.value = await api.getState()
     loggedIn.value = true
+    // 会话有效且当前在登录页：跳回目标页（相当于已登录访问 /login 重定向）
+    if (currentRoute() === 'login') {
+      page.value = afterLogin()
+    } else if (currentRoute() !== page.value) {
+      page.value = currentRoute()
+    }
   } catch (e) {
     if (e instanceof Error && e.name === 'Unauthorized') {
       loggedIn.value = false
+      requireAuthRoute(false)
     } else {
       error.value = e instanceof Error ? e.message : String(e)
     }
@@ -40,6 +59,8 @@ async function login() {
     await api.login(username.value.trim(), password.value)
     password.value = ''
     await load()
+    // 登录成功：跳回目标页或默认账号页（参考 workbuddy-manager 的 replace 行为）
+    page.value = afterLogin()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -51,6 +72,9 @@ async function logout() {
   try { await api.logout() } catch { /* 忽略注销失败 */ }
   loggedIn.value = false
   state.value = null
+  // 登出跳转登录页（URL 可见变化，等同 router.replace('/login')）
+  routeTo('login')
+  page.value = 'login'
 }
 
 async function addKey() {
@@ -125,7 +149,12 @@ function maskKey(key: string) {
   return key.slice(0, 6) + '••••••' + key.slice(-4)
 }
 
-onMounted(load)
+onMounted(() => {
+  // 初始路由：未登录 → #/login（requireAuthRoute 内部处理）
+  page.value = requireAuthRoute(loggedIn.value) ?? 'login'
+  window.addEventListener('hashchange', onHashChange)
+  load()
+})
 </script>
 
 <template>
@@ -161,9 +190,9 @@ onMounted(load)
         </div>
       </div>
       <nav>
-        <button :class="{ active: page === 'accounts' }" @click="page = 'accounts'">账号</button>
-        <button :class="{ active: page === 'keys' }" @click="page = 'keys'">API 密钥</button>
-        <button :class="{ active: page === 'models' }" @click="page = 'models'">模型</button>
+        <button :class="{ active: page === 'accounts' }" @click="routeTo('accounts')">账号</button>
+        <button :class="{ active: page === 'keys' }" @click="routeTo('keys')">API 密钥</button>
+        <button :class="{ active: page === 'models' }" @click="routeTo('models')">模型</button>
       </nav>
       <div class="sidebar-foot">
         <button class="link" @click="logout">退出登录</button>
