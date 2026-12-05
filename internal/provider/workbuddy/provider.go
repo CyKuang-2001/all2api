@@ -123,6 +123,38 @@ func (p *Provider) LoginChatBase() string {
 	return defaultChatBaseCN
 }
 
+// FetchCredits 按 ID 查询账号积分余额（实现 provider.CreditsFetcher）。
+func (p *Provider) FetchCredits(id string) (float64, bool, string) {
+	p.muCred.Lock()
+	var target *Credential
+	for _, c := range p.creds {
+		if fmt.Sprintf("wb-%s", MaskUID(c.UID)) == id {
+			target = c
+			break
+		}
+	}
+	p.muCred.Unlock()
+	if target == nil {
+		return 0, false, "账号不存在"
+	}
+	res := p.FetchCreditsFor(target)
+	return res.Credits, res.OK, res.Message
+}
+
+// RefreshModels 从上游拉取实时模型清单（实现 provider.ModelsRefresher）。
+func (p *Provider) RefreshModels() ([]string, error) {
+	p.muCred.Lock()
+	var target *Credential
+	if len(p.creds) > 0 {
+		target = p.creds[0]
+	}
+	p.muCred.Unlock()
+	if target == nil {
+		return nil, fmt.Errorf("没有可用凭据，无法从上游拉取模型")
+	}
+	return p.FetchModelsDynamic(target)
+}
+
 // Models 返回 WorkBuddy 提供的模型名（首版固定）。
 func (p *Provider) Models() []string {
 	return []string{"wb-deepseek", "wb-claude", "wb-gpt"}

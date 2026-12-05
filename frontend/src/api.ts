@@ -62,6 +62,8 @@ export interface AccountView {
   is_permanent: boolean
   cred_digest: string
   cred_kind: string
+  credits?: number | null
+  credits_ok?: boolean
 }
 
 export interface AdminState {
@@ -92,7 +94,9 @@ export const api = {
   loginPoll: (state: string) =>
     request<LoginPollResult>('GET', `/api/admin/accounts/login/poll?state=${encodeURIComponent(state)}`),
   refreshModels: () =>
-    request<{ refreshed: { provider: string; models: string[] }[] }>('POST', '/api/admin/models/refresh')
+    request<{ refreshed: { provider: string; models: string[] }[] }>('POST', '/api/admin/models/refresh'),
+  accountCredits: (id: string) =>
+    request<{ id: string; credits: number | null; ok: boolean; message: string }>('GET', `/api/admin/accounts/${encodeURIComponent(id)}/credits`)
 }
 
 export interface LoginPollResult {

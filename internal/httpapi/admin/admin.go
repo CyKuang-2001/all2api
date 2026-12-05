@@ -93,6 +93,7 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("DELETE /api/admin/accounts/{id}", h.guard(h.deleteAccount))
 	mux.HandleFunc("GET /api/admin/accounts", h.guard(h.listAccounts))
 	mux.HandleFunc("POST /api/admin/models/refresh", h.guard(h.refreshModels))
+	mux.HandleFunc("GET /api/admin/accounts/{id}/credits", h.guard(h.accountCredits))
 	mux.HandleFunc("POST /api/admin/accounts/login/start", h.guard(h.loginStartHandler))
 	mux.HandleFunc("GET /api/admin/accounts/login/poll", h.guard(h.loginPollHandler))
 	return mux, nil
@@ -345,8 +346,42 @@ func (h *Handler) setModel(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"name": name, "enable": *in.Enable})
 }
 
+// accountCredits 查询单账号实时积分余额。
+func (h *Handler) accountCredits(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	prov := h.findProviderOf(id)
+	if prov == nil {
+		writeErr(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	fetcher, ok := prov.(provider.CreditsFetcher)
+	if !ok {
+		writeOK(w, map[string]any{"id": id, "credits": nil, "ok": false, "message": "该平台暂不支持积分查询"})
+		return
+	}
+	credits, ok, msg := fetcher.FetchCredits(id)
+	writeOK(w, map[string]any{"id": id, "credits": credits, "ok": ok, "message": msg})
+}
+
+// findProviderOf 从 state 找账号对应的 Provider。
+func (h *Handler) findProviderOf(id string) provider.Provider {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, a := range h.state.Accounts {
+		if a.ID == id {
+			if h.registry != nil {
+				if p, ok := h.registry.Get(a.Provider); ok {
+					return p
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // refreshModels 一键刷新：调 Provider 实时 Models()（探测/清单），同步 state。
 // 只新增/恢复启用，不删除用户手动添加的条目。
+// Provider 实现 ModelsRefresher 时走实时拉取，否则用静态 Models()。
 func (h *Handler) refreshModels(w http.ResponseWriter, r *http.Request) {
 	if h.registry == nil {
 		writeErr(w, http.StatusInternalServerError, "Provider 注册表未就绪")
@@ -360,25 +395,19 @@ func (h *Handler) refreshModels(w http.ResponseWriter, r *http.Request) {
 	var out []refreshed
 	for _, p := range h.registry.All() {
 		models := p.Models()
-		item := refreshed{Provider: p.Name(), Models: models}
-		// Provider 检测到上游不可用时会返回配置兜底；这里如实同步。
-		h.mu.Lock()
-		for _, m := range models {
-			exists := false
-			for i := range h.state.Models {
-				if h.state.Models[i].Name == m {
-					exists = true
-					h.state.Models[i].Enable = true // 刷新后恢复启用
-					break
-				}
-			}
-			if !exists {
-				h.state.Models = append(h.state.Models, domain.ModelEntry{
-					Name: m, Provider: p.Name(), Actual: m, Enable: true,
-				})
+		// 优先实时拉取（ModelsRefresher）；失败回落静态清单。
+		if refresher, ok := p.(provider.ModelsRefresher); ok {
+			if live, err := refresher.RefreshModels(); err == nil && len(live) > 0 {
+				models = live
+			} else if err != nil {
+				item := refreshed{Provider: p.Name(), Models: models, Error: err.Error()}
+				h.syncProviderModels(p, models)
+				out = append(out, item)
+				continue
 			}
 		}
-		h.mu.Unlock()
+		item := refreshed{Provider: p.Name(), Models: models}
+		h.syncProviderModels(p, models)
 		out = append(out, item)
 	}
 	if err := h.persist(); err != nil {
@@ -386,6 +415,27 @@ func (h *Handler) refreshModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{"refreshed": out})
+}
+
+// syncProviderModels 把模型清单同步进 state（新增/恢复启用，不删除手动条目）。
+func (h *Handler) syncProviderModels(p provider.Provider, models []string) {
+	h.mu.Lock()
+	for _, m := range models {
+		exists := false
+		for i := range h.state.Models {
+			if h.state.Models[i].Name == m {
+				exists = true
+				h.state.Models[i].Enable = true
+				break
+			}
+		}
+		if !exists {
+			h.state.Models = append(h.state.Models, domain.ModelEntry{
+				Name: m, Provider: p.Name(), Actual: m, Enable: true,
+			})
+		}
+	}
+	h.mu.Unlock()
 }
 func (h *Handler) addAccount(w http.ResponseWriter, r *http.Request) {
 	var in struct {

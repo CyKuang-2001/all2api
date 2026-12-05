@@ -10,10 +10,10 @@ const busy = ref(false)
 // 登录表单
 const username = ref('admin')
 const password = ref('')
-// 密钥表单
-const newKeyName = ref('')
-const newKeyValue = ref('')
 const page = ref<Route>('keys')
+// 密钥添加弹窗
+const addKeyDialog = ref(false)
+const newKeyName = ref('')
 const showKey = ref<Record<string, boolean>>({})
 // 账号表单
 const accProvider = ref('workbuddy')
@@ -23,6 +23,26 @@ const loginMessage = ref('')
 const loginAuthURL = ref('')
 const loginState = ref('')
 let pollTimer: number | null = null
+// 积分缓存：账号 ID → { credits, ok }
+const creditsMap = ref<Record<string, { credits: number | null; ok: boolean }>>({})
+const creditsBusy = ref(false)
+
+async function loadCredits() {
+  if (creditsBusy.value) return
+  creditsBusy.value = true
+  try {
+    await Promise.all(accountViews.value
+      .filter(a => a.provider === 'workbuddy')
+      .map(async a => {
+        try {
+          const res = await api.accountCredits(a.id)
+          creditsMap.value[a.id] = { credits: res.credits, ok: res.ok }
+        } catch { /* 单账号失败忽略 */ }
+      }))
+  } finally {
+    creditsBusy.value = false
+  }
+}
 // 账号仪表盘
 const accountViews = ref<AccountView[]>([])
 const accSearch = ref('')
@@ -32,6 +52,7 @@ const addDialogOpen = ref(false)
 async function loadAccounts() {
   try {
     accountViews.value = (await api.listAccounts()).accounts
+    loadCredits() // 异步拉积分余额（WorkBuddy 账号）
   } catch { /* 账号列表失败不阻塞整页 */ }
 }
 
@@ -152,9 +173,11 @@ async function addKey() {
   error.value = ''
   busy.value = true
   try {
-    await api.addKey(newKeyName.value.trim(), newKeyValue.value.trim())
+    // 密钥值自动生成（sk- + 随机 hex），用户只填名称。
+    const key = 'sk-' + Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2)
+    await api.addKey(newKeyName.value.trim(), key)
     newKeyName.value = ''
-    newKeyValue.value = ''
+    addKeyDialog.value = false
     await load()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
@@ -265,10 +288,11 @@ const keyCount = computed(() => keys.value.filter(k => k.enable).length)
 const modelCount = computed(() => models.value.filter(m => m.enable).length)
 const accountCount = computed(() => accounts.value.length)
 
-// 模型按 Provider 分组（分卡片展示）
+// 模型按 Provider 分组（分卡片展示）；echo 是内置验证平台，不在面板展示。
 const modelGroups = computed(() => {
   const groups: { provider: string; items: ModelEntry[] }[] = []
   for (const m of models.value) {
+    if (m.provider === 'echo') continue
     let g = groups.find(x => x.provider === m.provider)
     if (!g) {
       g = { provider: m.provider, items: [] }
@@ -300,6 +324,11 @@ function fmtTime(rfc3339: string) {
   } catch {
     return rfc3339
   }
+}
+
+function fmtCredits(v: number | null | undefined) {
+  if (v === null || v === undefined) return '—'
+  return Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
 function maskKey(key: string) {
@@ -398,7 +427,7 @@ onMounted(() => {
         <div class="card table-card">
           <table>
             <thead>
-              <tr><th>账号</th><th>UID</th><th>状态</th><th>凭据</th><th>Token 有效期</th><th class="ta-r">操作</th></tr>
+              <tr><th>账号</th><th>UID</th><th>状态</th><th>积分余额</th><th>Token 有效期</th><th class="ta-r">操作</th></tr>
             </thead>
             <tbody>
               <tr v-for="(a, idx) in filteredAccounts" :key="a.id">
@@ -421,7 +450,13 @@ onMounted(() => {
                     {{ statusLabel(a.status) }}
                   </span>
                 </td>
-                <td><code class="muted">{{ a.cred_digest }}</code></td>
+                <td>
+                  <span v-if="a.provider === 'workbuddy' && creditsMap[a.id]" class="credits">
+                    <span class="credits-num" :class="{ low: (creditsMap[a.id].credits ?? 0) < 200 }">{{ fmtCredits(creditsMap[a.id].credits) }}</span>
+                    <span class="pill mini-pill" :class="creditsMap[a.id].ok ? 'on' : 'off'">实时</span>
+                  </span>
+                  <span v-else class="muted small">—</span>
+                </td>
                 <td>
                   <div v-if="a.is_permanent" class="perm">永久有效</div>
                   <div v-else-if="a.remain_secs > 0 || a.status === 'expired'" class="expiry">
@@ -491,31 +526,44 @@ onMounted(() => {
         </div>
       </section>
 
-      <section v-if="page === 'keys'" class="card">
-        <div class="card-head">
-          <h3>密钥列表</h3>
-          <p>推理接口调用时使用 Authorization: Bearer &lt;key&gt;</p>
+      <section v-if="page === 'keys'">
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">API 密钥</h2>
+            <p class="page-sub">推理接口调用时使用 Authorization: Bearer &lt;key&gt;</p>
+          </div>
+          <button class="tool primary" @click="addKeyDialog = true">＋ 添加密钥</button>
         </div>
-        <table>
-          <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th>调用次数</th><th>最近调用</th><th class="ta-r">操作</th></tr></thead>
-          <tbody>
-            <tr v-for="k in keys" :key="k.id">
-              <td>{{ k.name || '—' }}</td>
-              <td><code v-if="showKey[k.id]">{{ k.key }}</code><code v-else class="muted">{{ maskKey(k.key) }}</code>
-                <button class="mini" @click="showKey[k.id] = !showKey[k.id]">{{ showKey[k.id] ? '隐藏' : '显示' }}</button>
-              </td>
-              <td><span class="pill" :class="k.enable ? 'on' : 'off'">{{ k.enable ? '启用' : '停用' }}</span></td>
-              <td><span class="usage-num">{{ k.total_requests }}</span></td>
-              <td><span class="muted small">{{ k.last_used_at ? fmtTime(k.last_used_at) : '从未使用' }}</span></td>
-              <td class="ta-r"><button class="danger" @click="deleteKey(k.key)">删除</button></td>
-            </tr>
-            <tr v-if="keys.length === 0"><td colspan="6" class="empty">暂无密钥（推理接口当前对所有调用方开放）</td></tr>
-          </tbody>
-        </table>
-        <div class="add-row">
-          <input v-model="newKeyName" placeholder="名称，如 my-client" />
-          <input v-model="newKeyValue" placeholder="密钥值，如 sk-my-0001" />
-          <button :disabled="busy || !newKeyValue" @click="addKey">添加密钥</button>
+        <div class="card table-card">
+          <table>
+            <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th>调用次数</th><th>最近调用</th><th class="ta-r">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="k in keys" :key="k.id">
+                <td>{{ k.name || '—' }}</td>
+                <td><code v-if="showKey[k.id]">{{ k.key }}</code><code v-else class="muted">{{ maskKey(k.key) }}</code>
+                  <button class="mini" @click="showKey[k.id] = !showKey[k.id]">{{ showKey[k.id] ? '隐藏' : '显示' }}</button>
+                </td>
+                <td><span class="pill" :class="k.enable ? 'on' : 'off'">{{ k.enable ? '启用' : '停用' }}</span></td>
+                <td><span class="usage-num">{{ k.total_requests }}</span></td>
+                <td><span class="muted small">{{ k.last_used_at ? fmtTime(k.last_used_at) : '从未使用' }}</span></td>
+                <td class="ta-r"><button class="danger" @click="deleteKey(k.key)">删除</button></td>
+              </tr>
+              <tr v-if="keys.length === 0"><td colspan="6" class="empty">暂无密钥（推理接口当前对所有调用方开放）</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 添加密钥弹窗：只需命名，密钥值自动生成 -->
+        <div v-if="addKeyDialog" class="dialog-mask" @click.self="addKeyDialog = false">
+          <div class="dialog">
+            <h3>添加 API 密钥</h3>
+            <p class="muted small">填写名称，密钥值自动生成（sk- 开头）</p>
+            <input v-model="newKeyName" placeholder="名称，如 my-client" @keyup.enter="addKey" />
+            <div class="add-actions">
+              <button class="primary" :disabled="busy || !newKeyName.trim()" @click="addKey">创建</button>
+              <button @click="addKeyDialog = false">取消</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -667,6 +715,16 @@ textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-mon
 .err-icon { background: #fef2f2; color: var(--err); }
 .auth-link { color: var(--accent); font-size: 13px; text-decoration: none; }
 .auth-link:hover { text-decoration: underline; }
+.dialog-mask { position: fixed; inset: 0; background: rgba(15,17,21,.45); display: grid; place-items: center; z-index: 50; }
+.dialog { background: var(--card); border-radius: 18px; padding: 22px; width: 100%; max-width: 380px;
+  box-shadow: 0 8px 32px rgba(0,0,0,.18); }
+.dialog h3 { font-size: 15px; margin-bottom: 4px; }
+.dialog input { width: 100%; padding: 9px 12px; margin: 12px 0 14px; font-size: 14px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); }
+.credits { display: inline-flex; align-items: center; gap: 6px; }
+.credits-num { font-weight: 600; font-variant-numeric: tabular-nums; }
+.credits-num.low { color: #d97706; }
+.mini-pill { padding: 1px 8px; font-size: 10px; }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
 .pill.on { background: #ecfdf5; color: var(--ok); }
 .pill.off { background: var(--muted); color: var(--fg2); }

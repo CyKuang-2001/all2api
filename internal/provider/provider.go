@@ -37,3 +37,15 @@ type LoginRedirector interface {
 	// LoginChatBase 返回发起登录的上游 base（如 https://copilot.tencent.com）。
 	LoginChatBase() string
 }
+
+// CreditsFetcher 是支持查询账号积分余额的 Provider 可选能力。
+type CreditsFetcher interface {
+	// FetchCredits 查询该 Provider 当前账号的积分余额（返回掩码 ID 对应的最新凭据账号）。
+	FetchCredits(id string) (float64, bool, string)
+}
+
+// ModelsRefresher 是支持从上游拉取实时模型清单的 Provider 可选能力。
+type ModelsRefresher interface {
+	// RefreshModels 从上游拉取实时模型清单（需要有效凭据），返回模型 ID 列表。
+	RefreshModels() ([]string, error)
+}
