@@ -15,6 +15,7 @@ import (
 type Provider struct {
 	cfg        Config
 	creds      []*Session
+	probe      modelProbeState
 	httpClient *http.Client
 }
 
@@ -51,9 +52,6 @@ func New(cfg Config) (*Provider, error) {
 
 // Name 返回 Provider 标识。
 func (p *Provider) Name() string { return "codearts" }
-
-// Models 返回模型列表（Task 8 完成探测与兜底）。
-func (p *Provider) Models() []string { return p.cfg.Models }
 
 // chatPath 是上游推理端点路径。
 const chatPath = "/api/v2/chat/completions"
