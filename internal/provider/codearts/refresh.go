@@ -133,14 +133,11 @@ func lockFor(s *Session) *sync.Mutex {
 }
 
 // ensureFresh 在凭据临近过期时续期并按账号串行。
+// 快速路径与续期路径共用同一把账号锁，避免 Valid() 无锁读与锁内写字段的数据竞争。
 func (p *Provider) ensureFresh(ctx context.Context, s *Session) (*Session, error) {
-	if s.Valid(30 * time.Second) {
-		return s, nil
-	}
 	mu := lockFor(s)
 	mu.Lock()
 	defer mu.Unlock()
-	// 拿到锁后复核：并发排队者可能已由前一次调用完成续期。
 	if s.Valid(30 * time.Second) {
 		return s, nil
 	}

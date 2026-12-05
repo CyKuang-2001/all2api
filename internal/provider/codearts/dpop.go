@@ -135,7 +135,7 @@ func RandomHex(n int) string {
 
 func str(m map[string]any, key string) string {
 	if v, ok := m[key].(string); ok {
-		return v
+		return strings.TrimSpace(v)
 	}
 	return ""
 }

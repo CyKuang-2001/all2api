@@ -71,13 +71,17 @@ func (s *Session) HasRefresh() bool {
 }
 
 // UpstreamSessionID 返回按凭据稳定复用的上游会话 ID。
-// 复刻参考算法：ses_<sha256(DomainID|AccessKey) 前 8 字节 hex>，空值回退 AccountLabel。
+// 复刻参考算法：ses_<sha256(DomainID|AccessKey) 前 8 字节 hex>；
+// DomainID 与 AccessKey 均空时回退 AccountLabel，AccountLabel 也空返回空串。
 func (s *Session) UpstreamSessionID() string {
 	if s == nil {
 		return ""
 	}
 	seed := s.DomainID + "|" + s.AccessKey
 	if s.DomainID == "" && s.AccessKey == "" {
+		if s.AccountLabel == "" {
+			return ""
+		}
 		seed = s.AccountLabel
 	}
 	sum := sha256.Sum256([]byte(seed))
@@ -173,11 +177,36 @@ func parseSessionJSON(plain []byte) (*Session, error) {
 }
 
 // SaveSessionAtomic 以 0600 tmp+rename 写回凭据 JSON。
+// 写出双格式键（snake_case 本格式 + camelCase 参考格式），保证
+// LoadCredentials 的 parseSessionJSON 能往返解析；DPoP/PKCE 材料完整保留。
 func SaveSessionAtomic(path string, s *Session) error {
 	if s == nil {
 		return fmt.Errorf("session 不能为空")
 	}
-	b, err := json.MarshalIndent(s, "", "  ")
+	obj := map[string]any{
+		// camelCase（参考 session JSON 形态，解析主路径）
+		"account":       map[string]any{"label": s.AccountLabel},
+		"domainId":      s.DomainID,
+		"accessKey":     s.AccessKey,
+		"secretKey":     s.SecretKey,
+		"securitytoken": s.SecurityToken,
+		"accessToken":   s.AccessToken,
+		"refresh_token": s.RefreshToken,
+		"expires_at":    s.ExpiresAt.Format(time.RFC3339),
+		"loginContext": map[string]any{
+			"pkcePair":    map[string]any{"codeVerifier": s.CodeVerifier},
+			"dpopKeyPair": map[string]any{"privateKeyJwk": json.RawMessage(s.DPoPPrivateJWK), "publicKeyJwk": json.RawMessage(s.DPoPPublicJWK)},
+		},
+		// snake_case（本格式冗余键，便于人工阅读与未来格式演进）
+		"credential_kind": string(s.CredentialKind),
+		"account_label":   s.AccountLabel,
+		"domain_id":       s.DomainID,
+		"access_key":      s.AccessKey,
+		"secret_key":      s.SecretKey,
+		"security_token":  s.SecurityToken,
+		"source_path":     s.SourcePath,
+	}
+	b, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"unsafe"
+
+	// Windows 专属 SQLite 驱动（纯 Go），仅用于只读 state.vscdb。
+	_ "modernc.org/sqlite"
 )
 
 var (

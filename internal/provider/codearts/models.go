@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,7 +55,10 @@ func (p *Provider) Models() []string {
 	}
 	models, err := p.probeModels()
 	if err != nil {
-		log.Printf("WARN codearts 模型探测失败（使用配置兜底）: %v", err)
+		// 冷却期/并发探测中：静默走兜底（避免每请求刷日志）；真实探测失败记一次。
+		if !strings.Contains(err.Error(), "冷却期") && !strings.Contains(err.Error(), "进行中") {
+			log.Printf("WARN codearts 模型探测失败（使用配置兜底）: %v", err)
+		}
 		return p.cfg.Models
 	}
 	return models
