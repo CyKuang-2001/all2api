@@ -84,5 +84,19 @@ export const api = {
   addAccount: (provider: string, name: string, credential: string) =>
     request<{ id: string; status: string }>('POST', '/api/admin/accounts', { provider, name, credential }),
   deleteAccount: (id: string) =>
-    request<{ status: string }>('DELETE', `/api/admin/accounts/${encodeURIComponent(id)}`)
+    request<{ status: string }>('DELETE', `/api/admin/accounts/${encodeURIComponent(id)}`),
+  loginStart: (provider: string) =>
+    request<{ state: string; auth_url: string; provider: string }>('POST', '/api/admin/accounts/login/start', { provider }),
+  loginPoll: (state: string) =>
+    request<LoginPollResult>('GET', `/api/admin/accounts/login/poll?state=${encodeURIComponent(state)}`)
+}
+
+export interface LoginPollResult {
+  status: 'waiting' | 'ready' | 'expired' | 'invalid' | 'save_failed'
+  uid?: string
+  nickname?: string
+  access_token?: string
+  expires_at?: number
+  domain?: string
+  realm?: string
 }

@@ -31,3 +31,9 @@ type CredentialAcceptor interface {
 	// Credentials 返回当前账号 ID 列表。
 	CredentialIDs() []string
 }
+
+// LoginRedirector 是支持跳转登录的 Provider 可选能力（WorkBuddy 扫码/手机号授权）。
+type LoginRedirector interface {
+	// LoginChatBase 返回发起登录的上游 base（如 https://copilot.tencent.com）。
+	LoginChatBase() string
+}

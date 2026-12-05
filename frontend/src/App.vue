@@ -17,8 +17,12 @@ const page = ref<Route>('accounts')
 const showKey = ref<Record<string, boolean>>({})
 // 账号表单
 const accProvider = ref('workbuddy')
-const accName = ref('')
-const accCredential = ref('')
+// 跳转登录流程
+const loginPhase = ref<'idle' | 'waiting' | 'success' | 'error'>('idle')
+const loginMessage = ref('')
+const loginAuthURL = ref('')
+const loginState = ref('')
+let pollTimer: number | null = null
 // 账号仪表盘
 const accountViews = ref<AccountView[]>([])
 const accSearch = ref('')
@@ -183,17 +187,64 @@ async function addAccount() {
   error.value = ''
   busy.value = true
   try {
-    await api.addAccount(accProvider.value, accName.value.trim(), accCredential.value.trim())
-    accName.value = ''
-    accCredential.value = ''
-    addDialogOpen.value = false
-    await load()
-    await loadAccounts()
+    // 跳转登录：请求 authUrl，新窗口打开，开始轮询
+    const res = await api.loginStart(accProvider.value)
+    loginState.value = res.state
+    loginAuthURL.value = res.auth_url
+    loginPhase.value = 'waiting'
+    loginMessage.value = '已打开授权页面，请在完成后回到此处等待结果'
+    window.open(res.auth_url, '_blank')
+    startPolling()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    loginPhase.value = 'error'
+    loginMessage.value = e instanceof Error ? e.message : String(e)
   } finally {
     busy.value = false
   }
+}
+
+function startPolling() {
+  stopPolling()
+  pollTimer = window.setInterval(async () => {
+    if (document.hidden) return // 页面在后台时暂停轮询（对齐参考项目）
+    try {
+      const res = await api.loginPoll(loginState.value)
+      if (res.status === 'ready') {
+        stopPolling()
+        loginPhase.value = 'success'
+        loginMessage.value = `账号「${res.nickname || res.uid}」添加成功`
+        await load()
+        await loadAccounts()
+        window.setTimeout(() => { loginPhase.value = 'idle'; addDialogOpen.value = false }, 1800)
+      } else if (res.status === 'expired') {
+        stopPolling()
+        loginPhase.value = 'error'
+        loginMessage.value = '授权已过期，请重新发起登录'
+      } else if (res.status === 'invalid') {
+        stopPolling()
+        loginPhase.value = 'error'
+        loginMessage.value = '登录会话丢失（服务可能已重启），请重新发起'
+      } else if (res.status === 'save_failed') {
+        stopPolling()
+        loginPhase.value = 'error'
+        loginMessage.value = '授权成功但保存失败：' + (res.nickname || '')
+      }
+    } catch { /* 单次失败忽略，连续失败由过期机制兜底 */ }
+  }, 2000)
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function cancelLogin() {
+  stopPolling()
+  loginPhase.value = 'idle'
+  loginState.value = ''
+  loginAuthURL.value = ''
 }
 
 async function deleteAccount(id: string) {
@@ -355,25 +406,50 @@ onMounted(() => {
           </table>
         </div>
 
-        <!-- 添加账号（抽屉式表单） -->
+        <!-- 添加账号：跳转登录流程 -->
         <div v-if="addDialogOpen" class="card add-card">
           <div class="card-head">
             <h3>添加账号</h3>
-            <p>粘贴凭据 JSON，保存后立即生效并自动注入可用模型</p>
+            <p>选择平台后跳转到官方授权页登录（支持手机号验证码），完成后自动回到此处</p>
           </div>
           <div class="add-col">
-            <div class="row2">
-              <select v-model="accProvider">
-                <option value="workbuddy">WorkBuddy</option>
-                <option value="codearts">CodeArts</option>
-              </select>
-              <input v-model="accName" placeholder="账号名称，如 主号" />
-            </div>
-            <textarea v-model="accCredential" rows="6" placeholder='粘贴凭据 JSON，如 {"accessToken":"...","uid":"...","domain":"www.codebuddy.cn"} 或 CodeArts session JSON / AK-SK'></textarea>
-            <div class="add-actions">
-              <button class="primary" :disabled="busy || !accCredential" @click="addAccount">保存</button>
-              <button @click="addDialogOpen = false">取消</button>
-            </div>
+            <template v-if="loginPhase === 'idle'">
+              <div class="row2">
+                <select v-model="accProvider">
+                  <option value="workbuddy">WorkBuddy（跳转登录）</option>
+                  <option value="codearts" disabled>CodeArts（暂不支持跳转，后续支持）</option>
+                </select>
+              </div>
+              <div class="add-actions">
+                <button class="primary" :disabled="busy" @click="addAccount">前往授权登录</button>
+                <button @click="cancelLogin">取消</button>
+              </div>
+            </template>
+            <template v-else-if="loginPhase === 'waiting'">
+              <div class="login-flow">
+                <div class="spinner"></div>
+                <p>{{ loginMessage }}</p>
+                <p class="hint">授权页面在新窗口打开；完成后此处会自动确认（最多等 5 分钟）</p>
+                <a v-if="loginAuthURL" :href="loginAuthURL" target="_blank" class="auth-link">重新打开授权页面 ↗</a>
+                <button @click="cancelLogin">取消</button>
+              </div>
+            </template>
+            <template v-else-if="loginPhase === 'success'">
+              <div class="login-flow">
+                <div class="ok-icon">✓</div>
+                <p>{{ loginMessage }}</p>
+              </div>
+            </template>
+            <template v-else>
+              <div class="login-flow">
+                <div class="err-icon">!</div>
+                <p class="err">{{ loginMessage }}</p>
+                <div class="add-actions">
+                  <button class="primary" @click="loginPhase = 'idle'">重试</button>
+                  <button @click="cancelLogin">关闭</button>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </section>
@@ -530,6 +606,16 @@ button:disabled { opacity: .5; cursor: default; }
 textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-monospace, monospace;
   border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); resize: vertical; }
 .add-col > button { align-self: flex-start; padding: 8px 18px; }
+.login-flow { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0; }
+.spinner { width: 28px; height: 28px; border: 3px solid var(--border); border-top-color: var(--accent);
+  border-radius: 999px; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.ok-icon, .err-icon { width: 40px; height: 40px; border-radius: 999px; display: grid; place-items: center;
+  font-size: 18px; font-weight: 700; }
+.ok-icon { background: #ecfdf5; color: var(--ok); }
+.err-icon { background: #fef2f2; color: var(--err); }
+.auth-link { color: var(--accent); font-size: 13px; text-decoration: none; }
+.auth-link:hover { text-decoration: underline; }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
 .pill.on { background: #ecfdf5; color: var(--ok); }
 .pill.off { background: var(--muted); color: var(--fg2); }

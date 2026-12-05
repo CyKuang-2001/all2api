@@ -34,6 +34,8 @@ type Handler struct {
 	password string // 当前管理员密码（admin 账号）
 	sessions map[string]time.Time
 	registry *provider.Registry
+	// loginFlows 进行中的跳转登录流程（state → flow）
+	loginFlows map[string]*loginFlow
 }
 
 // New 创建管理 Handler。
@@ -90,6 +92,8 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("POST /api/admin/accounts", h.guard(h.addAccount))
 	mux.HandleFunc("DELETE /api/admin/accounts/{id}", h.guard(h.deleteAccount))
 	mux.HandleFunc("GET /api/admin/accounts", h.guard(h.listAccounts))
+	mux.HandleFunc("POST /api/admin/accounts/login/start", h.guard(h.loginStartHandler))
+	mux.HandleFunc("GET /api/admin/accounts/login/poll", h.guard(h.loginPollHandler))
 	return mux, nil
 }
 

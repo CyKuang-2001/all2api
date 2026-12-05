@@ -113,6 +113,15 @@ func (p *Provider) CredentialIDs() []string {
 // Name 返回 Provider 标识。
 func (p *Provider) Name() string { return "workbuddy" }
 
+// LoginChatBase 返回跳转登录的上游 base（实现 provider.LoginRedirector）。
+// 登录入口默认国内版端点。
+func (p *Provider) LoginChatBase() string {
+	if p.cfg.ChatBaseCN != "" {
+		return strings.TrimRight(p.cfg.ChatBaseCN, "/")
+	}
+	return defaultChatBaseCN
+}
+
 // Models 返回 WorkBuddy 提供的模型名（首版固定）。
 func (p *Provider) Models() []string {
 	return []string{"wb-deepseek", "wb-claude", "wb-gpt"}
