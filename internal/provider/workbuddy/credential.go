@@ -64,12 +64,22 @@ type Credential struct {
 	FilePath     string
 }
 
-// LoadCredential 解析单个 auth JSON，兼容嵌套形与扁平形。
+// LoadCredential 解析单个 auth JSON 文件。
 func LoadCredential(path string) (*Credential, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取凭据文件失败: %w", err)
 	}
+	c, err := parseCredentialJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	c.FilePath = path
+	return c, nil
+}
+
+// parseCredentialJSON 纯内存解析凭据 JSON（面板动态添加用，无需落盘）。
+func parseCredentialJSON(raw []byte) (*Credential, error) {
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return nil, fmt.Errorf("凭据 JSON 解析失败: %w", err)
@@ -123,9 +133,8 @@ func LoadCredential(path string) (*Credential, error) {
 		}
 	}
 	if strings.TrimSpace(c.AccessToken) == "" {
-		return nil, fmt.Errorf("凭据缺少 accessToken: %s", path)
+		return nil, fmt.Errorf("凭据缺少 accessToken")
 	}
-	c.FilePath = path
 	if c.Realm == "" {
 		if strings.Contains(strings.ToLower(c.Domain), "workbuddy.ai") {
 			c.Realm = "global"

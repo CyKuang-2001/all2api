@@ -103,6 +103,23 @@ func Build(cfg config.Config) (*Application, error) {
 			return nil, fmt.Errorf("保存 CodeArts 模型状态失败: %w", err)
 		}
 	}
+	// 恢复面板动态添加的账号：state 中的凭据重新注入各 Provider（重启不丢账号）。
+	for _, acc := range st.Accounts {
+		if !acc.Enable {
+			continue
+		}
+		p, ok := reg.Get(acc.Provider)
+		if !ok {
+			continue
+		}
+		if acceptor, ok := p.(provider.CredentialAcceptor); ok {
+			if _, err := acceptor.AddCredential(acc.Credential); err != nil {
+				log.Printf("WARN 恢复账号 %s（%s）失败: %v", acc.Name, acc.ID, err)
+			} else {
+				log.Printf("已恢复账号 %s（%s/%s）", acc.Name, acc.Provider, acc.ID)
+			}
+		}
+	}
 	return &Application{
 		Config:   cfg,
 		Store:    store,

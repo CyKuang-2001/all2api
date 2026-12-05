@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -57,24 +56,26 @@ func New(cfg Config) (*Provider, error) {
 	}, nil
 }
 
-// AddCredential 解析并注入一份凭据（面板动态添加账号）。
+// AddCredential 解析并注入一份凭据（面板动态添加账号，纯内存不落盘）。
 func (p *Provider) AddCredential(credential string) (string, error) {
-	dir := p.cfg.AuthDir
-	if dir == "" {
-		dir = "."
-	}
-	tmp := dir + "/.panel-" + fmt.Sprintf("%d", time.Now().UnixNano()) + ".json"
-	if err := os.WriteFile(tmp, []byte(credential), 0o600); err != nil {
-		return "", fmt.Errorf("写入临时凭据失败: %w", err)
-	}
-	defer os.Remove(tmp)
-	c, err := LoadCredential(tmp)
+	c, err := parseCredentialJSON([]byte(credential))
 	if err != nil {
 		return "", err
 	}
 	id := fmt.Sprintf("wb-%s", MaskUID(c.UID))
 	p.muCred.Lock()
-	p.creds = append(p.creds, c)
+	// 同 UID 覆盖更新（避免重复添加同一账号）。
+	replaced := false
+	for i, existing := range p.creds {
+		if existing.UID == c.UID {
+			p.creds[i] = c
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		p.creds = append(p.creds, c)
+	}
 	p.muCred.Unlock()
 	return id, nil
 }
