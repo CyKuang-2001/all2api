@@ -1,18 +1,28 @@
 // Package admin 实现管理 HTTP API（/api/admin/*）。
-// 鉴权：X-Admin-Key 头（常量时间比较）；adminKey 为空时仅允许本机直连。
+// 鉴权：默认管理员账号 admin + 密码；登录签发 HttpOnly session cookie。
+// 密码来源：配置 admin_password；未配置则首次启动生成随机密码并打印到日志。
 package admin
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/domain"
 	"github.com/CyKuang-2001/all2api/internal/storage"
+)
+
+const (
+	sessionCookie = "admin_session"
+	// sessionTTL 会话有效期 24h。
+	sessionTTL = 24 * time.Hour
+	// generatedPasswordLen 自动生成密码的长度（hex 字符数）。
+	generatedPasswordLen = 24
 )
 
 // Handler 持有管理 API 依赖。
@@ -20,17 +30,54 @@ type Handler struct {
 	mu       sync.Mutex
 	state    *domain.State
 	store    storage.Store
-	adminKey string
+	password string // 当前管理员密码（admin 账号）
+	sessions map[string]time.Time
 }
 
 // New 创建管理 Handler。
-func New(state *domain.State, store storage.Store, adminKey string) *Handler {
-	return &Handler{state: state, store: store, adminKey: adminKey}
+// adminPassword 为空时生成随机密码（调用方应通过 Password() 取出并展示）。
+func New(state *domain.State, store storage.Store, adminPassword string) *Handler {
+	if strings.TrimSpace(adminPassword) == "" {
+		adminPassword = generatePassword()
+	}
+	return &Handler{
+		state:    state,
+		store:    store,
+		password: adminPassword,
+		sessions: map[string]time.Time{},
+	}
+}
+
+// Password 返回当前管理员密码（首次启动自动生成时用于展示）。
+func (h *Handler) Password() string { return h.password }
+
+// generatePassword 生成随机 hex 密码。
+func generatePassword() string {
+	b := make([]byte, generatedPasswordLen/2)
+	if _, err := rand.Read(b); err != nil {
+		// 随机源失败属于系统级故障，拒绝启动比固定弱密码安全。
+		panic(fmt.Sprintf("生成管理员密码失败: %v", err))
+	}
+	return hexEncode(b)
+}
+
+func hexEncode(b []byte) string {
+	const hexChars = "0123456789abcdef"
+	out := make([]byte, len(b)*2)
+	for i, v := range b {
+		out[i*2] = hexChars[v>>4]
+		out[i*2+1] = hexChars[v&0x0f]
+	}
+	return string(out)
 }
 
 // Routes 返回管理路由。
 func (h *Handler) Routes() (http.Handler, error) {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/admin/login", h.login)
+	mux.HandleFunc("POST /api/admin/logout", h.guard(h.logout))
+	mux.HandleFunc("POST /api/admin/password", h.guard(h.changePassword))
+	mux.HandleFunc("GET /api/admin/me", h.guard(h.me))
 	mux.HandleFunc("GET /api/admin/state", h.guard(h.getState))
 	mux.HandleFunc("POST /api/admin/keys", h.guard(h.addKey))
 	mux.HandleFunc("DELETE /api/admin/keys/{key}", h.guard(h.deleteKey))
@@ -38,29 +85,109 @@ func (h *Handler) Routes() (http.Handler, error) {
 	return mux, nil
 }
 
-// guard 鉴权中间件：adminKey 为空时仅允许回环直连。
+// login 校验账号密码并签发 session cookie。
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("请求体解析失败: %v", err))
+		return
+	}
+	// 用户名固定 admin；密码常量时间比较防时序探测。
+	userOK := subtle.ConstantTimeCompare([]byte(in.Username), []byte("admin")) == 1
+	passOK := subtle.ConstantTimeCompare([]byte(in.Password), []byte(h.password)) == 1
+	if !userOK || !passOK {
+		writeErr(w, http.StatusUnauthorized, "用户名或密码错误")
+		return
+	}
+	token := generatePassword()
+	h.mu.Lock()
+	h.sessions[token] = time.Now().Add(sessionTTL)
+	// 顺带清理过期会话
+	now := time.Now()
+	for k, exp := range h.sessions {
+		if exp.Before(now) {
+			delete(h.sessions, k)
+		}
+	}
+	h.mu.Unlock()
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(sessionTTL.Seconds()),
+	})
+	writeOK(w, map[string]any{
+		"username":   "admin",
+		"token":      token,
+		"expires_in": int(sessionTTL.Seconds()),
+	})
+}
+
+// guard 会话校验中间件。
 func (h *Handler) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.adminKey != "" {
-			provided := r.Header.Get("X-Admin-Key")
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(h.adminKey)) != 1 {
-				writeErr(w, http.StatusUnauthorized, "invalid admin key")
-				return
-			}
-		} else {
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil || !isLoopback(host) {
-				writeErr(w, http.StatusUnauthorized, "管理密钥未配置，仅允许本机直连")
-				return
-			}
+		c, err := r.Cookie(sessionCookie)
+		if err != nil || c.Value == "" {
+			writeErr(w, http.StatusUnauthorized, "未登录")
+			return
+		}
+		h.mu.Lock()
+		exp, ok := h.sessions[c.Value]
+		h.mu.Unlock()
+		if !ok || exp.Before(time.Now()) {
+			writeErr(w, http.StatusUnauthorized, "会话已过期，请重新登录")
+			return
 		}
 		next(w, r)
 	}
 }
 
-func isLoopback(host string) bool {
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+// logout 注销当前会话。
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		h.mu.Lock()
+		delete(h.sessions, c.Value)
+		h.mu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
+	writeOK(w, map[string]string{"status": "logged_out"})
+}
+
+// me 返回当前登录状态。
+func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, map[string]string{"username": "admin"})
+}
+
+// changePassword 修改管理员密码，并吊销全部已有会话。
+func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("请求体解析失败: %v", err))
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(in.OldPassword), []byte(h.password)) != 1 {
+		writeErr(w, http.StatusUnauthorized, "原密码错误")
+		return
+	}
+	if len(in.NewPassword) < 8 {
+		writeErr(w, http.StatusBadRequest, "新密码至少 8 位")
+		return
+	}
+	h.mu.Lock()
+	h.password = in.NewPassword
+	// 密码变更吊销所有会话，强制重新登录。
+	h.sessions = map[string]time.Time{}
+	h.mu.Unlock()
+	writeOK(w, map[string]string{"status": "password_changed"})
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {

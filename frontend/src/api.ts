@@ -1,22 +1,18 @@
-// 管理 API 客户端：X-Admin-Key 鉴权。
-const ADMIN_KEY_STORAGE = 'all2api.admin_key'
-
-export function getAdminKey(): string {
-  return localStorage.getItem(ADMIN_KEY_STORAGE) ?? ''
-}
-
-export function setAdminKey(key: string) {
-  localStorage.setItem(ADMIN_KEY_STORAGE, key)
-}
-
+// 管理 API 客户端：admin 账号 + cookie 会话鉴权。
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { 'X-Admin-Key': getAdminKey() }
+  const headers: Record<string, string> = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const resp = await fetch(path, {
     method,
     headers,
+    credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body)
   })
+  if (resp.status === 401) {
+    const err = new Error('未登录或会话已过期')
+    err.name = 'Unauthorized'
+    throw err
+  }
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`
     try {
@@ -48,6 +44,10 @@ export interface AdminState {
 }
 
 export const api = {
+  login: (username: string, password: string) =>
+    request<{ username: string; token: string; expires_in: number }>('POST', '/api/admin/login', { username, password }),
+  logout: () => request<{ status: string }>('POST', '/api/admin/logout'),
+  me: () => request<{ username: string }>('GET', '/api/admin/me'),
   getState: () => request<AdminState>('GET', '/api/admin/state'),
   addKey: (name: string, key: string) =>
     request<{ id: string; status: string }>('POST', '/api/admin/keys', { name, key }),

@@ -67,7 +67,7 @@ type Config struct {
 	RequestTimeout Duration        `json:"request_timeout"`
 	LogLevel       string          `json:"log_level"`
 	APIKeys        []string        `json:"api_keys"`
-	AdminKey       string          `json:"admin_key"`
+	AdminPassword  string          `json:"admin_password"`
 	WorkBuddy      WorkBuddyConfig `json:"workbuddy"`
 	CodeArts       CodeArtsConfig  `json:"codearts"`
 }

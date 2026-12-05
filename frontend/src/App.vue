@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
-import { api, getAdminKey, setAdminKey, type AdminState, type APIKey, type ModelEntry } from './api'
+import { api, type AdminState, type APIKey, type ModelEntry } from './api'
 
-const adminKeyInput = ref(getAdminKey())
 const loggedIn = ref(false)
 const state = ref<AdminState | null>(null)
 const error = ref('')
 const busy = ref(false)
+// 登录表单
+const username = ref('admin')
+const password = ref('')
+// 密钥表单
 const newKeyName = ref('')
 const newKeyValue = ref('')
 const page = ref<'keys' | 'models'>('keys')
@@ -18,14 +21,32 @@ async function load() {
     state.value = await api.getState()
     loggedIn.value = true
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
-    loggedIn.value = false
+    if (e instanceof Error && e.name === 'Unauthorized') {
+      loggedIn.value = false
+    } else {
+      error.value = e instanceof Error ? e.message : String(e)
+    }
   }
 }
 
 async function login() {
-  setAdminKey(adminKeyInput.value.trim())
-  await load()
+  error.value = ''
+  busy.value = true
+  try {
+    await api.login(username.value.trim(), password.value)
+    password.value = ''
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function logout() {
+  try { await api.logout() } catch { /* 忽略注销失败 */ }
+  loggedIn.value = false
+  state.value = null
 }
 
 async function addKey() {
@@ -77,7 +98,7 @@ onMounted(load)
 </script>
 
 <template>
-  <!-- 登录页：居中圆角卡，参考 workbuddy-manager 风格 -->
+  <!-- 登录页：居中圆角卡，用户名+密码 -->
   <div v-if="!loggedIn" class="login-page">
     <div class="login-wrap">
       <div class="login-head">
@@ -86,12 +107,14 @@ onMounted(load)
         <p>统一积分模型 · OpenAI 兼容网关</p>
       </div>
       <form class="login-card" @submit.prevent="login">
-        <label for="adminkey">管理密钥</label>
-        <input id="adminkey" v-model="adminKeyInput" type="password"
-               autocomplete="current-password" placeholder="留空表示本机免鉴权" />
-        <button type="submit" :disabled="busy">{{ busy ? '验证中…' : '进入面板' }}</button>
+        <label for="username">用户名</label>
+        <input id="username" v-model="username" name="username" autocomplete="username" placeholder="admin" />
+        <label for="password">密码</label>
+        <input id="password" v-model="password" name="password" type="password"
+               autocomplete="current-password" placeholder="管理员密码" />
+        <button type="submit" :disabled="busy">{{ busy ? '登录中…' : '进入面板' }}</button>
         <p v-if="error" class="err">{{ error }}</p>
-        <p class="hint">服务端未配置 admin_key 时，仅本机浏览器可直接进入</p>
+        <p class="hint">未配置 admin_password 时，密码在服务启动日志中查看</p>
       </form>
     </div>
   </div>
@@ -111,7 +134,7 @@ onMounted(load)
         <button :class="{ active: page === 'models' }" @click="page = 'models'">模型</button>
       </nav>
       <div class="sidebar-foot">
-        <button class="link" @click="loggedIn = false">退出登录</button>
+        <button class="link" @click="logout">退出登录</button>
       </div>
     </aside>
 

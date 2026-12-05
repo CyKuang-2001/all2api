@@ -134,12 +134,17 @@ func (a *Application) Run(ctx context.Context) error {
 		_, _ = w.Write([]byte(`{"ok":true,"service":"all2api"}`))
 	})
 	mux.Handle("/v1/", inferenceHandler)
-	// 管理 API（X-Admin-Key 鉴权；admin_key 为空仅本机直连）。
-	adminHandler, err := admin.New(a.State, a.Store, a.Config.AdminKey).Routes()
+	// 管理 API（默认 admin 账号 + 密码登录，HttpOnly cookie 会话）。
+	adminHandler := admin.New(a.State, a.Store, a.Config.AdminPassword)
+	if a.Config.AdminPassword == "" {
+		// 自动生成的密码只在启动日志展示一次。
+		log.Printf("未配置 admin_password，已自动生成管理员密码：admin / %s", adminHandler.Password())
+	}
+	adminMux, err := adminHandler.Routes()
 	if err != nil {
 		return fmt.Errorf("创建管理路由失败: %w", err)
 	}
-	mux.Handle("/api/admin/", adminHandler)
+	mux.Handle("/api/admin/", adminMux)
 	// 管理前端静态页（embed dist；见 internal/webui）。
 	mux.Handle("/", webui.Handler())
 
