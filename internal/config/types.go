@@ -60,13 +60,14 @@ type CodeArtsConfig struct {
 	IdentityHeaders map[string]string `json:"identity_headers"`
 }
 
-// Config 是 M3 启动配置。
+// Config 是 M4 启动配置。
 type Config struct {
 	Listen         string          `json:"listen"`
 	DataFile       string          `json:"data_file"`
 	RequestTimeout Duration        `json:"request_timeout"`
 	LogLevel       string          `json:"log_level"`
 	APIKeys        []string        `json:"api_keys"`
+	AdminKey       string          `json:"admin_key"`
 	WorkBuddy      WorkBuddyConfig `json:"workbuddy"`
 	CodeArts       CodeArtsConfig  `json:"codearts"`
 }

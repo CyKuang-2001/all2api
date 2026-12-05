@@ -4,6 +4,7 @@
   "request_timeout": "120s",
   "log_level": "info",
   "api_keys": [],
+  "admin_key": "",
   "workbuddy": {
     "enable": false,
     "auth_dir": "./auths/workbuddy",

@@ -11,11 +11,13 @@ import (
 
 	"github.com/CyKuang-2001/all2api/internal/config"
 	"github.com/CyKuang-2001/all2api/internal/domain"
+	"github.com/CyKuang-2001/all2api/internal/httpapi/admin"
 	"github.com/CyKuang-2001/all2api/internal/httpapi/inference"
 	"github.com/CyKuang-2001/all2api/internal/provider"
 	"github.com/CyKuang-2001/all2api/internal/provider/codearts"
 	"github.com/CyKuang-2001/all2api/internal/provider/workbuddy"
 	"github.com/CyKuang-2001/all2api/internal/storage"
+	"github.com/CyKuang-2001/all2api/internal/webui"
 )
 
 // Application 是一次运行所需的依赖集合。
@@ -132,6 +134,14 @@ func (a *Application) Run(ctx context.Context) error {
 		_, _ = w.Write([]byte(`{"ok":true,"service":"all2api"}`))
 	})
 	mux.Handle("/v1/", inferenceHandler)
+	// 管理 API（X-Admin-Key 鉴权；admin_key 为空仅本机直连）。
+	adminHandler, err := admin.New(a.State, a.Store, a.Config.AdminKey).Routes()
+	if err != nil {
+		return fmt.Errorf("创建管理路由失败: %w", err)
+	}
+	mux.Handle("/api/admin/", adminHandler)
+	// 管理前端静态页（embed dist；见 internal/webui）。
+	mux.Handle("/", webui.Handler())
 
 	srv := &http.Server{
 		Addr:              a.Config.Listen,
