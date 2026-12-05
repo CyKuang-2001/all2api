@@ -13,7 +13,7 @@ const password = ref('')
 // 密钥表单
 const newKeyName = ref('')
 const newKeyValue = ref('')
-const page = ref<Route>('accounts')
+const page = ref<Route>('keys')
 const showKey = ref<Record<string, boolean>>({})
 // 账号表单
 const accProvider = ref('workbuddy')
@@ -265,6 +265,43 @@ const keyCount = computed(() => keys.value.filter(k => k.enable).length)
 const modelCount = computed(() => models.value.filter(m => m.enable).length)
 const accountCount = computed(() => accounts.value.length)
 
+// 模型按 Provider 分组（分卡片展示）
+const modelGroups = computed(() => {
+  const groups: { provider: string; items: ModelEntry[] }[] = []
+  for (const m of models.value) {
+    let g = groups.find(x => x.provider === m.provider)
+    if (!g) {
+      g = { provider: m.provider, items: [] }
+      groups.push(g)
+    }
+    g.items.push(m)
+  }
+  return groups
+})
+
+const refreshBusy = ref(false)
+
+async function refreshModels() {
+  error.value = ''
+  refreshBusy.value = true
+  try {
+    await api.refreshModels()
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    refreshBusy.value = false
+  }
+}
+
+function fmtTime(rfc3339: string) {
+  try {
+    return new Date(rfc3339).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return rfc3339
+  }
+}
+
 function maskKey(key: string) {
   if (key.length <= 10) return key
   return key.slice(0, 6) + '••••••' + key.slice(-4)
@@ -312,8 +349,8 @@ onMounted(() => {
         </div>
       </div>
       <nav>
-        <button :class="{ active: page === 'accounts' }" @click="routeTo('accounts')">账号</button>
         <button :class="{ active: page === 'keys' }" @click="routeTo('keys')">API 密钥</button>
+        <button :class="{ active: page === 'accounts' }" @click="routeTo('accounts')">账号</button>
         <button :class="{ active: page === 'models' }" @click="routeTo('models')">模型</button>
       </nav>
       <div class="sidebar-foot">
@@ -460,7 +497,7 @@ onMounted(() => {
           <p>推理接口调用时使用 Authorization: Bearer &lt;key&gt;</p>
         </div>
         <table>
-          <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th class="ta-r">操作</th></tr></thead>
+          <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th>调用次数</th><th>最近调用</th><th class="ta-r">操作</th></tr></thead>
           <tbody>
             <tr v-for="k in keys" :key="k.id">
               <td>{{ k.name || '—' }}</td>
@@ -468,9 +505,11 @@ onMounted(() => {
                 <button class="mini" @click="showKey[k.id] = !showKey[k.id]">{{ showKey[k.id] ? '隐藏' : '显示' }}</button>
               </td>
               <td><span class="pill" :class="k.enable ? 'on' : 'off'">{{ k.enable ? '启用' : '停用' }}</span></td>
+              <td><span class="usage-num">{{ k.total_requests }}</span></td>
+              <td><span class="muted small">{{ k.last_used_at ? fmtTime(k.last_used_at) : '从未使用' }}</span></td>
               <td class="ta-r"><button class="danger" @click="deleteKey(k.key)">删除</button></td>
             </tr>
-            <tr v-if="keys.length === 0"><td colspan="4" class="empty">暂无密钥（推理接口当前对所有调用方开放）</td></tr>
+            <tr v-if="keys.length === 0"><td colspan="6" class="empty">暂无密钥（推理接口当前对所有调用方开放）</td></tr>
           </tbody>
         </table>
         <div class="add-row">
@@ -480,24 +519,36 @@ onMounted(() => {
         </div>
       </section>
 
-      <section v-else class="card">
-        <div class="card-head">
-          <h3>模型列表</h3>
-          <p>启用后才会出现在 /v1/models 并可被调用</p>
+      <section v-else-if="page === 'models'">
+        <div class="models-head">
+          <div>
+            <h2 class="page-title">模型列表</h2>
+            <p class="page-sub">按平台分卡片展示；一键刷新从上游拉取实时清单</p>
+          </div>
+          <button class="tool primary" :disabled="refreshBusy" @click="refreshModels">
+            {{ refreshBusy ? '刷新中…' : '↻ 一键刷新' }}
+          </button>
         </div>
-        <table>
-          <thead><tr><th>公开名</th><th>Provider</th><th>实际模型</th><th>状态</th><th class="ta-r">操作</th></tr></thead>
-          <tbody>
-            <tr v-for="m in models" :key="m.name">
-              <td><code>{{ m.name }}</code></td>
-              <td><span class="pill src">{{ m.provider }}</span></td>
-              <td><code class="muted">{{ m.actual }}</code></td>
-              <td><span class="pill" :class="m.enable ? 'on' : 'off'">{{ m.enable ? '启用' : '停用' }}</span></td>
-              <td class="ta-r"><button @click="toggleModel(m)">{{ m.enable ? '停用' : '启用' }}</button></td>
-            </tr>
-            <tr v-if="models.length === 0"><td colspan="5" class="empty">暂无模型</td></tr>
-          </tbody>
-        </table>
+        <p v-if="error" class="err banner">{{ error }}</p>
+        <div v-for="(group, pi) in modelGroups" :key="pi" class="card provider-card">
+          <div class="provider-head">
+            <span class="pill src">{{ group.provider }}</span>
+            <span class="badge">{{ group.items.length }} 个模型</span>
+            <span class="badge on-badge">{{ group.items.filter(m => m.enable).length }} 启用</span>
+          </div>
+          <table>
+            <thead><tr><th>公开名</th><th>实际模型</th><th>状态</th><th class="ta-r">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="m in group.items" :key="m.name">
+                <td><code>{{ m.name }}</code></td>
+                <td><code class="muted">{{ m.actual }}</code></td>
+                <td><span class="pill" :class="m.enable ? 'on' : 'off'">{{ m.enable ? '启用' : '停用' }}</span></td>
+                <td class="ta-r"><button @click="toggleModel(m)">{{ m.enable ? '停用' : '启用' }}</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="modelGroups.length === 0" class="card"><p class="empty">暂无模型，点上方「一键刷新」拉取</p></div>
       </section>
     </main>
   </div>
@@ -568,7 +619,7 @@ code.muted { color: var(--fg2); }
 .link { background: none; border: none; color: var(--fg2); font-size: 13px; cursor: pointer; padding: 0; }
 .link:hover { color: var(--fg); }
 
-.main { flex: 1; padding: 20px 28px; max-width: 980px; }
+.main { flex: 1; padding: 20px 28px; min-width: 0; }
 .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .topbar h2 { font-size: 18px; }
 .badge-group { display: flex; gap: 8px; }
@@ -657,4 +708,10 @@ textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-mon
 .add-actions { display: flex; gap: 8px; }
 button.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
 button.primary:hover { background: var(--primary); opacity: .88; }
+.usage-num { font-variant-numeric: tabular-nums; font-weight: 500; }
+.small { font-size: 12px; }
+.models-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; }
+.provider-card { margin-bottom: 14px; }
+.provider-head { display: flex; gap: 10px; align-items: center; padding: 4px 0 12px; }
+.on-badge { background: #ecfdf5; color: var(--ok); border-color: #a7f3d0; }
 </style>

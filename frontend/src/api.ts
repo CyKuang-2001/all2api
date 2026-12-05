@@ -29,6 +29,8 @@ export interface APIKey {
   key: string
   name: string
   enable: boolean
+  total_requests: number
+  last_used_at?: string
 }
 
 export interface ModelEntry {
@@ -88,7 +90,9 @@ export const api = {
   loginStart: (provider: string) =>
     request<{ state: string; auth_url: string; provider: string }>('POST', '/api/admin/accounts/login/start', { provider }),
   loginPoll: (state: string) =>
-    request<LoginPollResult>('GET', `/api/admin/accounts/login/poll?state=${encodeURIComponent(state)}`)
+    request<LoginPollResult>('GET', `/api/admin/accounts/login/poll?state=${encodeURIComponent(state)}`),
+  refreshModels: () =>
+    request<{ refreshed: { provider: string; models: string[] }[] }>('POST', '/api/admin/models/refresh')
 }
 
 export interface LoginPollResult {

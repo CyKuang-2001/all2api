@@ -92,6 +92,7 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("POST /api/admin/accounts", h.guard(h.addAccount))
 	mux.HandleFunc("DELETE /api/admin/accounts/{id}", h.guard(h.deleteAccount))
 	mux.HandleFunc("GET /api/admin/accounts", h.guard(h.listAccounts))
+	mux.HandleFunc("POST /api/admin/models/refresh", h.guard(h.refreshModels))
 	mux.HandleFunc("POST /api/admin/accounts/login/start", h.guard(h.loginStartHandler))
 	mux.HandleFunc("GET /api/admin/accounts/login/poll", h.guard(h.loginPollHandler))
 	return mux, nil
@@ -344,8 +345,48 @@ func (h *Handler) setModel(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"name": name, "enable": *in.Enable})
 }
 
-// addAccount 添加上游平台账号：校验凭据（Provider 解析）→ 注入 Provider →
-// 持久化到 state → 注入该 Provider 的模型。
+// refreshModels 一键刷新：调 Provider 实时 Models()（探测/清单），同步 state。
+// 只新增/恢复启用，不删除用户手动添加的条目。
+func (h *Handler) refreshModels(w http.ResponseWriter, r *http.Request) {
+	if h.registry == nil {
+		writeErr(w, http.StatusInternalServerError, "Provider 注册表未就绪")
+		return
+	}
+	type refreshed struct {
+		Provider string   `json:"provider"`
+		Models   []string `json:"models"`
+		Error    string   `json:"error,omitempty"`
+	}
+	var out []refreshed
+	for _, p := range h.registry.All() {
+		models := p.Models()
+		item := refreshed{Provider: p.Name(), Models: models}
+		// Provider 检测到上游不可用时会返回配置兜底；这里如实同步。
+		h.mu.Lock()
+		for _, m := range models {
+			exists := false
+			for i := range h.state.Models {
+				if h.state.Models[i].Name == m {
+					exists = true
+					h.state.Models[i].Enable = true // 刷新后恢复启用
+					break
+				}
+			}
+			if !exists {
+				h.state.Models = append(h.state.Models, domain.ModelEntry{
+					Name: m, Provider: p.Name(), Actual: m, Enable: true,
+				})
+			}
+		}
+		h.mu.Unlock()
+		out = append(out, item)
+	}
+	if err := h.persist(); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("保存失败: %v", err))
+		return
+	}
+	writeOK(w, map[string]any{"refreshed": out})
+}
 func (h *Handler) addAccount(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Provider   string `json:"provider"`

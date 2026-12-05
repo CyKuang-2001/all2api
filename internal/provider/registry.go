@@ -44,6 +44,17 @@ func (r *Registry) Get(name string) (Provider, bool) {
 	return p, ok
 }
 
+// All 返回全部已注册 Provider（顺序不保证）。
+func (r *Registry) All() []Provider {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Provider, 0, len(r.providers))
+	for _, p := range r.providers {
+		out = append(out, p)
+	}
+	return out
+}
+
 // Echo 是用于本地验证的占位 Provider，不调用任何外部服务。
 type Echo struct{}
 

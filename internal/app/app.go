@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/config"
@@ -140,7 +141,23 @@ func hasModel(st *domain.State, name string) bool {
 
 // Run 启动 HTTP 服务，直到 ctx 取消或服务器错误退出。
 func (a *Application) Run(ctx context.Context) error {
-	inferenceHandler, err := inference.New(a.State, a.Config.APIKeys, a.Registry).Routes()
+	inf := inference.New(a.State, a.Config.APIKeys, a.Registry)
+	// 用量记录：按 Bearer key 计数（面板展示），带锁防并发。
+	var usageMu sync.Mutex
+	inf.SetUsageRecorder(func(apiKey string) {
+		usageMu.Lock()
+		defer usageMu.Unlock()
+		for i := range a.State.APIKeys {
+			if a.State.APIKeys[i].Key == apiKey {
+				a.State.APIKeys[i].TotalRequests++
+				a.State.APIKeys[i].LastUsedAt = time.Now().Format(time.RFC3339)
+			}
+		}
+		if err := a.Store.Save(a.State); err != nil {
+			log.Printf("WARN 保存密钥用量失败: %v", err)
+		}
+	})
+	inferenceHandler, err := inf.Routes()
 	if err != nil {
 		return fmt.Errorf("创建推理路由失败: %w", err)
 	}

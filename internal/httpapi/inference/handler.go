@@ -18,12 +18,17 @@ type Handler struct {
 	state    *domain.State
 	keys     []string
 	registry *provider.Registry
+	// usageRecorder 可选：记录每次调用的 key 用量（面板展示）。
+	usageRecorder func(apiKey string)
 }
 
 // New 创建推理 Handler。
 func New(state *domain.State, keys []string, registry *provider.Registry) *Handler {
 	return &Handler{state: state, keys: keys, registry: registry}
 }
+
+// SetUsageRecorder 注入用量记录回调（app 装配时接 storage）。
+func (h *Handler) SetUsageRecorder(fn func(apiKey string)) { h.usageRecorder = fn }
 
 // Routes 返回已注册的路由。
 func (h *Handler) Routes() (http.Handler, error) {
@@ -45,6 +50,9 @@ func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			!h.matchKey(provided) {
 			protocol.WriteError(w, http.StatusUnauthorized, "invalid_request_error", "invalid api key")
 			return
+		}
+		if h.usageRecorder != nil {
+			h.usageRecorder(provided)
 		}
 		next(w, r)
 	}

@@ -1,18 +1,18 @@
 // hash 路由：参考 workbuddy-manager 的 (auth)/(main) 分组与跳转行为。
-// 未登录访问任何页 → #/login；登录成功 → 跳回目标页或默认 #/accounts。
+// 未登录访问任何页 → #/login；登录成功 → 跳回目标页或默认 #/keys。
 
 export type Route = 'login' | 'accounts' | 'keys' | 'models'
 
 export function currentRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, '')
   if (hash === 'login') return 'login'
-  if (hash === 'keys') return 'keys'
+  if (hash === 'accounts') return 'accounts'
   if (hash === 'models') return 'models'
-  return 'accounts'
+  return 'keys'
 }
 
 export function navigate(route: Route) {
-  window.location.hash = '#/' + (route === 'accounts' ? 'accounts' : route)
+  window.location.hash = '#/' + route
 }
 
 // savedRoute 记录未登录时想去的页面，登录后跳回。
@@ -29,7 +29,7 @@ export function requireAuthRoute(loggedIn: boolean): Route | null {
 }
 
 export function afterLogin(): Route {
-  const target = savedRoute ?? 'accounts'
+  const target = savedRoute ?? 'keys'
   savedRoute = null
   navigate(target)
   return target

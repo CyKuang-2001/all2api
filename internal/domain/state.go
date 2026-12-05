@@ -2,10 +2,12 @@ package domain
 
 // APIKey 是网关调用方密钥。M1 暂只做 Bearer 鉴权，不引入分组和预算。
 type APIKey struct {
-	ID     string `json:"id"`
-	Key    string `json:"key"`
-	Name   string `json:"name"`
-	Enable bool   `json:"enable"`
+	ID            string `json:"id"`
+	Key           string `json:"key"`
+	Name          string `json:"name"`
+	Enable        bool   `json:"enable"`
+	TotalRequests int64  `json:"total_requests"` // 累计调用次数
+	LastUsedAt    string `json:"last_used_at,omitempty"`
 }
 
 // ModelEntry 描述一个公开模型名到 Provider 实际模型的映射。
