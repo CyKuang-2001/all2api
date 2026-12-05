@@ -46,6 +46,22 @@ export interface ProviderAccount {
   cred_digest: string
 }
 
+export interface AccountView {
+  id: string
+  provider: string
+  name: string
+  uid: string
+  nickname: string
+  realm: string
+  status: 'online' | 'expiring' | 'expired' | 'disabled' | 'unknown'
+  expires_at: string
+  remain_secs: number
+  ttl_secs: number
+  is_permanent: boolean
+  cred_digest: string
+  cred_kind: string
+}
+
 export interface AdminState {
   api_keys: APIKey[]
   models: ModelEntry[]
@@ -58,6 +74,7 @@ export const api = {
   logout: () => request<{ status: string }>('POST', '/api/admin/logout'),
   me: () => request<{ username: string }>('GET', '/api/admin/me'),
   getState: () => request<AdminState>('GET', '/api/admin/state'),
+  listAccounts: () => request<{ accounts: AccountView[] }>('GET', '/api/admin/accounts'),
   addKey: (name: string, key: string) =>
     request<{ id: string; status: string }>('POST', '/api/admin/keys', { name, key }),
   deleteKey: (key: string) =>

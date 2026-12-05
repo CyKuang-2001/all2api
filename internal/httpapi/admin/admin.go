@@ -89,6 +89,7 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("PUT /api/admin/models/{name}", h.guard(h.setModel))
 	mux.HandleFunc("POST /api/admin/accounts", h.guard(h.addAccount))
 	mux.HandleFunc("DELETE /api/admin/accounts/{id}", h.guard(h.deleteAccount))
+	mux.HandleFunc("GET /api/admin/accounts", h.guard(h.listAccounts))
 	return mux, nil
 }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
-import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount } from './api'
+import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount, type AccountView } from './api'
 import { afterLogin, currentRoute, navigate, requireAuthRoute, type Route } from './router'
 
 const loggedIn = ref(false)
@@ -19,6 +19,73 @@ const showKey = ref<Record<string, boolean>>({})
 const accProvider = ref('workbuddy')
 const accName = ref('')
 const accCredential = ref('')
+// 账号仪表盘
+const accountViews = ref<AccountView[]>([])
+const accSearch = ref('')
+const statusFilter = ref<'all' | 'online' | 'expiring' | 'expired' | 'disabled'>('all')
+const addDialogOpen = ref(false)
+
+async function loadAccounts() {
+  try {
+    accountViews.value = (await api.listAccounts()).accounts
+  } catch { /* 账号列表失败不阻塞整页 */ }
+}
+
+const statusCounts = computed(() => {
+  const c: Record<string, number> = { all: accountViews.value.length, online: 0, expiring: 0, expired: 0, disabled: 0 }
+  for (const a of accountViews.value) c[a.status] = (c[a.status] ?? 0) + 1
+  return c
+})
+
+const filteredAccounts = computed(() => {
+  let list = accountViews.value
+  if (statusFilter.value !== 'all') list = list.filter(a => a.status === statusFilter.value)
+  const q = accSearch.value.trim().toLowerCase()
+  if (q) {
+    list = list.filter(a =>
+      (a.nickname || '').toLowerCase().includes(q) ||
+      (a.name || '').toLowerCase().includes(q) ||
+      (a.uid || '').toLowerCase().includes(q) ||
+      a.id.toLowerCase().includes(q))
+  }
+  return list
+})
+
+function statusLabel(s: string) {
+  return { online: '在线', expiring: '需处理', expired: '已过期', disabled: '已停用', unknown: '未知' }[s] ?? s
+}
+
+function fmtRemain(secs: number) {
+  if (secs <= 0) return '已过期'
+  const d = Math.floor(secs / 86400)
+  const h = Math.floor((secs % 86400) / 3600)
+  const m = Math.floor((secs % 3600) / 60)
+  if (d > 0) return `${d}.${Math.floor(h / 6)} 天`
+  if (h > 0) return `${h}.${Math.floor(m / 6)} 时`
+  return `${m} 分钟`
+}
+
+function expiryPercent(a: AccountView) {
+  if (a.is_permanent || a.ttl_secs <= 0) return 100
+  return Math.max(2, Math.min(100, Math.round(a.remain_secs * 100 / a.ttl_secs)))
+}
+
+function expiryColor(a: AccountView) {
+  if (a.is_permanent) return '#059669'
+  const pct = a.ttl_secs > 0 ? a.remain_secs / a.ttl_secs : 0
+  if (pct > 0.5) return '#059669'
+  if (pct > 0.15) return '#d97706'
+  return '#dc2626'
+}
+
+function statusDot(a: AccountView) {
+  if (a.status === 'online') return '#059669'
+  if (a.status === 'expiring') return '#d97706'
+  if (a.status === 'expired') return '#dc2626'
+  return '#9ca3af'
+}
+
+function avatarNum(a: AccountView, idx: number) { return idx + 1 }
 
 // routeTo：侧边栏导航 + 浏览器前进后退都走这里。
 function routeTo(r: Route) {
@@ -119,7 +186,9 @@ async function addAccount() {
     await api.addAccount(accProvider.value, accName.value.trim(), accCredential.value.trim())
     accName.value = ''
     accCredential.value = ''
+    addDialogOpen.value = false
     await load()
+    await loadAccounts()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -132,6 +201,7 @@ async function deleteAccount(id: string) {
   try {
     await api.deleteAccount(id)
     await load()
+    await loadAccounts()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   }
@@ -154,6 +224,7 @@ onMounted(() => {
   page.value = requireAuthRoute(loggedIn.value) ?? 'login'
   window.addEventListener('hashchange', onHashChange)
   load()
+  loadAccounts()
 })
 </script>
 
@@ -211,34 +282,99 @@ onMounted(() => {
 
       <p v-if="error" class="err banner">{{ error }}</p>
 
-      <section v-if="page === 'accounts'" class="card">
-        <div class="card-head">
-          <h3>上游账号</h3>
-          <p>添加 WorkBuddy / CodeArts 账号凭据（JSON），保存后立即生效并自动注入可用模型</p>
-        </div>
-        <table>
-          <thead><tr><th>名称</th><th>Provider</th><th>账号 ID</th><th>凭据</th><th class="ta-r">操作</th></tr></thead>
-          <tbody>
-            <tr v-for="a in accounts" :key="a.id">
-              <td>{{ a.name || '—' }}</td>
-              <td><span class="pill src">{{ a.provider }}</span></td>
-              <td><code>{{ a.id }}</code></td>
-              <td><code class="muted">{{ a.cred_digest }}</code></td>
-              <td class="ta-r"><button class="danger" @click="deleteAccount(a.id)">删除</button></td>
-            </tr>
-            <tr v-if="accounts.length === 0"><td colspan="5" class="empty">暂无账号，在下方添加第一个</td></tr>
-          </tbody>
-        </table>
-        <div class="add-col">
-          <div class="row2">
-            <select v-model="accProvider">
-              <option value="workbuddy">WorkBuddy</option>
-              <option value="codearts">CodeArts</option>
-            </select>
-            <input v-model="accName" placeholder="账号名称，如 主号" />
+      <section v-if="page === 'accounts'">
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">账号管理</h2>
+            <p class="page-sub">上游账号池：凭据有效性、状态与连通性</p>
           </div>
-          <textarea v-model="accCredential" rows="6" placeholder='粘贴凭据 JSON，如 {"accessToken":"...","uid":"...","domain":"www.codebuddy.cn"} 或 CodeArts session JSON / AK-SK'></textarea>
-          <button :disabled="busy || !accCredential" @click="addAccount">添加账号</button>
+          <div class="toolbar">
+            <button class="tool" @click="load(); loadAccounts()">↻ 刷新</button>
+            <button class="tool primary" @click="addDialogOpen = !addDialogOpen">＋ 添加账号</button>
+          </div>
+        </div>
+
+        <!-- 搜索与状态筛选 -->
+        <div class="filter-bar">
+          <input v-model="accSearch" class="search" placeholder="搜索昵称 / UID / 账号 ID" />
+          <div class="filter-group">
+            <span class="filter-label">状态</span>
+            <button v-for="(label, key) in { all: '全部', online: '可用', expiring: '需处理', expired: '已过期', disabled: '已停用' }"
+                    :key="key" class="chip" :class="{ active: statusFilter === key }" @click="statusFilter = key as any">
+              {{ label }} <span class="chip-n">{{ statusCounts[key] ?? 0 }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 账号表 -->
+        <div class="card table-card">
+          <table>
+            <thead>
+              <tr><th>账号</th><th>UID</th><th>状态</th><th>凭据</th><th>Token 有效期</th><th class="ta-r">操作</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(a, idx) in filteredAccounts" :key="a.id">
+                <td>
+                  <div class="acc-cell">
+                    <div class="avatar">{{ avatarNum(a, idx) }}</div>
+                    <div class="acc-name">
+                      <div class="acc-title">{{ a.nickname || a.name || '未命名' }}</div>
+                      <div class="acc-sub">
+                        <span class="pill src">{{ a.provider }}</span>
+                        <span v-if="a.realm" class="realm">{{ a.realm === 'global' ? '国际版' : '国内版' }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </td>
+                <td><code class="muted mono">{{ a.uid || a.id }}</code></td>
+                <td>
+                  <span class="status">
+                    <span class="dot" :style="{ background: statusDot(a) }"></span>
+                    {{ statusLabel(a.status) }}
+                  </span>
+                </td>
+                <td><code class="muted">{{ a.cred_digest }}</code></td>
+                <td>
+                  <div v-if="a.is_permanent" class="perm">永久有效</div>
+                  <div v-else-if="a.remain_secs > 0 || a.status === 'expired'" class="expiry">
+                    <div class="expiry-text" :style="{ color: expiryColor(a) }">{{ fmtRemain(a.remain_secs) }}</div>
+                    <div class="bar"><div class="bar-fill" :style="{ width: expiryPercent(a) + '%', background: expiryColor(a) }"></div></div>
+                  </div>
+                  <div v-else class="muted">—</div>
+                </td>
+                <td class="ta-r">
+                  <button class="danger" @click="deleteAccount(a.id)">删除</button>
+                </td>
+              </tr>
+              <tr v-if="filteredAccounts.length === 0">
+                <td colspan="6" class="empty">
+                  {{ accountViews.length === 0 ? '暂无账号，点击右上角「添加账号」添加第一个' : '没有匹配筛选条件的账号' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 添加账号（抽屉式表单） -->
+        <div v-if="addDialogOpen" class="card add-card">
+          <div class="card-head">
+            <h3>添加账号</h3>
+            <p>粘贴凭据 JSON，保存后立即生效并自动注入可用模型</p>
+          </div>
+          <div class="add-col">
+            <div class="row2">
+              <select v-model="accProvider">
+                <option value="workbuddy">WorkBuddy</option>
+                <option value="codearts">CodeArts</option>
+              </select>
+              <input v-model="accName" placeholder="账号名称，如 主号" />
+            </div>
+            <textarea v-model="accCredential" rows="6" placeholder='粘贴凭据 JSON，如 {"accessToken":"...","uid":"...","domain":"www.codebuddy.cn"} 或 CodeArts session JSON / AK-SK'></textarea>
+            <div class="add-actions">
+              <button class="primary" :disabled="busy || !accCredential" @click="addAccount">保存</button>
+              <button @click="addDialogOpen = false">取消</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -398,4 +534,41 @@ textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-mon
 .pill.on { background: #ecfdf5; color: var(--ok); }
 .pill.off { background: var(--muted); color: var(--fg2); }
 .pill.src { background: #eff6ff; color: var(--accent); }
+
+/* 账号仪表盘 */
+.page-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 16px; }
+.page-title { font-size: 20px; }
+.page-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--fg2); }
+.toolbar { display: flex; gap: 8px; }
+.tool { padding: 8px 16px; border-radius: 999px; }
+.tool.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+.tool.primary:hover { opacity: .88; background: var(--primary); }
+.filter-bar { background: var(--muted); border-radius: 18px; padding: 12px 14px;
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.search { flex: 1; min-width: 220px; padding: 9px 14px; font-size: 13.5px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--card); color: var(--fg); }
+.filter-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.filter-label { font-size: 11px; color: var(--fg2); }
+.chip { padding: 5px 12px; border-radius: 999px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+.chip.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+.chip-n { opacity: .7; font-variant-numeric: tabular-nums; }
+.table-card { padding: 6px 0 0; overflow: hidden; }
+.acc-cell { display: flex; align-items: center; gap: 10px; }
+.avatar { width: 30px; height: 30px; border-radius: 999px; background: var(--primary);
+  color: var(--primary-fg); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex-shrink: 0; }
+.acc-title { font-weight: 500; font-size: 14px; }
+.acc-sub { display: flex; gap: 6px; align-items: center; margin-top: 2px; }
+.realm { font-size: 10.5px; color: var(--fg2); }
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+.mono { font-family: ui-monospace, monospace; }
+.perm { color: var(--ok); font-size: 12.5px; }
+.expiry { width: 150px; }
+.expiry-text { font-size: 11.5px; font-weight: 500; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+.bar { height: 6px; background: var(--border); border-radius: 999px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 999px; transition: width .3s; }
+.add-card { margin-top: 14px; }
+.add-actions { display: flex; gap: 8px; }
+button.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+button.primary:hover { background: var(--primary); opacity: .88; }
 </style>
