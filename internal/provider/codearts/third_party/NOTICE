@@ -1,0 +1,3 @@
+CodeArts Provider 的 signer.go / signer_test.go 来源于 2951461586/CodeArts2API（Apache-2.0）。
+原始项目：https://github.com/2951461586/CodeArts2API
+迁移范围：SDK-HMAC-SHA256 签名算法与金标准测试。
