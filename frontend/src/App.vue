@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, computed } from 'vue'
 import { api, getAdminKey, setAdminKey, type AdminState, type APIKey, type ModelEntry } from './api'
 
 const adminKeyInput = ref(getAdminKey())
 const loggedIn = ref(false)
 const state = ref<AdminState | null>(null)
 const error = ref('')
+const busy = ref(false)
 const newKeyName = ref('')
 const newKeyValue = ref('')
+const page = ref<'keys' | 'models'>('keys')
+const showKey = ref<Record<string, boolean>>({})
 
 async function load() {
   error.value = ''
@@ -27,6 +30,7 @@ async function login() {
 
 async function addKey() {
   error.value = ''
+  busy.value = true
   try {
     await api.addKey(newKeyName.value.trim(), newKeyValue.value.trim())
     newKeyName.value = ''
@@ -34,6 +38,8 @@ async function addKey() {
     await load()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
   }
 }
 
@@ -57,94 +63,216 @@ async function toggleModel(m: ModelEntry) {
   }
 }
 
-function keys(): APIKey[] {
-  return state.value?.api_keys ?? []
-}
-function models(): ModelEntry[] {
-  return state.value?.models ?? []
+const keys = computed<APIKey[]>(() => state.value?.api_keys ?? [])
+const models = computed<ModelEntry[]>(() => state.value?.models ?? [])
+const keyCount = computed(() => keys.value.filter(k => k.enable).length)
+const modelCount = computed(() => models.value.filter(m => m.enable).length)
+
+function maskKey(key: string) {
+  if (key.length <= 10) return key
+  return key.slice(0, 6) + '••••••' + key.slice(-4)
 }
 
 onMounted(load)
 </script>
 
 <template>
-  <div class="app">
-    <h1>all2api 管理面板</h1>
-
-    <div v-if="!loggedIn" class="card">
-      <h2>管理员登录</h2>
-      <label>管理密钥（X-Admin-Key）</label>
-      <input v-model="adminKeyInput" type="password" placeholder="留空表示本机免鉴权" @keyup.enter="login" />
-      <button @click="login">进入</button>
-      <p v-if="error" class="err">{{ error }}</p>
+  <!-- 登录页：居中圆角卡，参考 workbuddy-manager 风格 -->
+  <div v-if="!loggedIn" class="login-page">
+    <div class="login-wrap">
+      <div class="login-head">
+        <div class="login-icon">◆</div>
+        <h1>all2api</h1>
+        <p>统一积分模型 · OpenAI 兼容网关</p>
+      </div>
+      <form class="login-card" @submit.prevent="login">
+        <label for="adminkey">管理密钥</label>
+        <input id="adminkey" v-model="adminKeyInput" type="password"
+               autocomplete="current-password" placeholder="留空表示本机免鉴权" />
+        <button type="submit" :disabled="busy">{{ busy ? '验证中…' : '进入面板' }}</button>
+        <p v-if="error" class="err">{{ error }}</p>
+        <p class="hint">服务端未配置 admin_key 时，仅本机浏览器可直接进入</p>
+      </form>
     </div>
+  </div>
 
-    <template v-else>
-      <div class="card">
-        <h2>API Keys</h2>
-        <table>
-          <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th></th></tr></thead>
-          <tbody>
-            <tr v-for="k in keys()" :key="k.id">
-              <td>{{ k.name || '-' }}</td>
-              <td><code>{{ k.key }}</code></td>
-              <td>{{ k.enable ? '启用' : '停用' }}</td>
-              <td><button class="danger" @click="deleteKey(k.key)">删除</button></td>
-            </tr>
-            <tr v-if="keys().length === 0"><td colspan="4" class="empty">暂无密钥（推理接口当前不鉴权）</td></tr>
-          </tbody>
-        </table>
-        <div class="row">
-          <input v-model="newKeyName" placeholder="名称" />
-          <input v-model="newKeyValue" placeholder="密钥值（如 sk-...）" />
-          <button @click="addKey">添加</button>
+  <!-- 主布局：侧边栏 + 内容 -->
+  <div v-else class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">◆</div>
+        <div>
+          <div class="brand-name">all2api</div>
+          <div class="brand-sub">管理面板</div>
         </div>
       </div>
+      <nav>
+        <button :class="{ active: page === 'keys' }" @click="page = 'keys'">API 密钥</button>
+        <button :class="{ active: page === 'models' }" @click="page = 'models'">模型</button>
+      </nav>
+      <div class="sidebar-foot">
+        <button class="link" @click="loggedIn = false">退出登录</button>
+      </div>
+    </aside>
 
-      <div class="card">
-        <h2>模型</h2>
+    <main class="main">
+      <header class="topbar">
+        <h2>{{ page === 'keys' ? 'API 密钥' : '模型' }}</h2>
+        <span class="badge-group">
+          <span class="badge">{{ keyCount }} 个密钥</span>
+          <span class="badge">{{ modelCount }} 个模型启用</span>
+        </span>
+      </header>
+
+      <p v-if="error" class="err banner">{{ error }}</p>
+
+      <section v-if="page === 'keys'" class="card">
+        <div class="card-head">
+          <h3>密钥列表</h3>
+          <p>推理接口调用时使用 Authorization: Bearer &lt;key&gt;</p>
+        </div>
         <table>
-          <thead><tr><th>公开名</th><th>Provider</th><th>实际模型</th><th>状态</th><th></th></tr></thead>
+          <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th class="ta-r">操作</th></tr></thead>
           <tbody>
-            <tr v-for="m in models()" :key="m.name">
-              <td><code>{{ m.name }}</code></td>
-              <td>{{ m.provider }}</td>
-              <td><code>{{ m.actual }}</code></td>
-              <td>{{ m.enable ? '启用' : '停用' }}</td>
-              <td><button @click="toggleModel(m)">{{ m.enable ? '停用' : '启用' }}</button></td>
+            <tr v-for="k in keys" :key="k.id">
+              <td>{{ k.name || '—' }}</td>
+              <td><code v-if="showKey[k.id]">{{ k.key }}</code><code v-else class="muted">{{ maskKey(k.key) }}</code>
+                <button class="mini" @click="showKey[k.id] = !showKey[k.id]">{{ showKey[k.id] ? '隐藏' : '显示' }}</button>
+              </td>
+              <td><span class="pill" :class="k.enable ? 'on' : 'off'">{{ k.enable ? '启用' : '停用' }}</span></td>
+              <td class="ta-r"><button class="danger" @click="deleteKey(k.key)">删除</button></td>
             </tr>
+            <tr v-if="keys.length === 0"><td colspan="4" class="empty">暂无密钥（推理接口当前对所有调用方开放）</td></tr>
           </tbody>
         </table>
-      </div>
+        <div class="add-row">
+          <input v-model="newKeyName" placeholder="名称，如 my-client" />
+          <input v-model="newKeyValue" placeholder="密钥值，如 sk-my-0001" />
+          <button :disabled="busy || !newKeyValue" @click="addKey">添加密钥</button>
+        </div>
+      </section>
 
-      <p v-if="error" class="err">{{ error }}</p>
-      <button class="link" @click="loggedIn = false">退出登录</button>
-    </template>
+      <section v-else class="card">
+        <div class="card-head">
+          <h3>模型列表</h3>
+          <p>启用后才会出现在 /v1/models 并可被调用</p>
+        </div>
+        <table>
+          <thead><tr><th>公开名</th><th>Provider</th><th>实际模型</th><th>状态</th><th class="ta-r">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="m in models" :key="m.name">
+              <td><code>{{ m.name }}</code></td>
+              <td><span class="pill src">{{ m.provider }}</span></td>
+              <td><code class="muted">{{ m.actual }}</code></td>
+              <td><span class="pill" :class="m.enable ? 'on' : 'off'">{{ m.enable ? '启用' : '停用' }}</span></td>
+              <td class="ta-r"><button @click="toggleModel(m)">{{ m.enable ? '停用' : '启用' }}</button></td>
+            </tr>
+            <tr v-if="models.length === 0"><td colspan="5" class="empty">暂无模型</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
   </div>
 </template>
 
 <style>
-body { margin: 0; background: #0f1115; color: #e6e8ee; font-family: system-ui, sans-serif; }
-.app { max-width: 860px; margin: 0 auto; padding: 24px; }
-h1 { font-size: 22px; }
-.card { background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; }
-h2 { font-size: 16px; margin: 4px 0 12px; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #262b36; }
-th { color: #9aa3b2; font-weight: 500; }
-code { background: #20242e; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
-input, button {
-  background: #20242e; color: #e6e8ee; border: 1px solid #333a47;
-  border-radius: 6px; padding: 7px 12px; font-size: 14px;
+:root {
+  --bg: #f9fafb;
+  --card: #ffffff;
+  --muted: #f3f4f6;
+  --border: #e5e7eb;
+  --fg: #111827;
+  --fg2: #6b7280;
+  --primary: #111827;
+  --primary-fg: #f9fafb;
+  --accent: #2563eb;
+  --ok: #059669;
+  --err: #dc2626;
+  --radius: 16px;
 }
-button { cursor: pointer; }
-button:hover { background: #2a3040; }
-button.danger { color: #ff7b7b; border-color: #58333a; }
-button.link { background: none; border: none; color: #7aa2ff; padding: 0; }
-.row { display: flex; gap: 8px; margin-top: 12px; }
-.row input { flex: 1; }
-.empty { color: #6b7280; text-align: center; }
-.err { color: #ff7b7b; }
-label { display: block; color: #9aa3b2; font-size: 13px; margin-bottom: 6px; }
-input { width: 100%; box-sizing: border-box; margin-bottom: 10px; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: Inter, 'Noto Sans SC', system-ui, sans-serif; font-size: 14px; }
+h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+code { background: var(--muted); padding: 2px 8px; border-radius: 6px; font-size: 12.5px; }
+code.muted { color: var(--fg2); }
+
+/* 登录 */
+.login-page { min-height: 100svh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.login-wrap { width: 100%; max-width: 360px; animation: fade-up .35s ease; }
+@keyframes fade-up { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.login-head { text-align: center; margin-bottom: 24px; }
+.login-icon { width: 44px; height: 44px; margin: 0 auto 12px; display: grid; place-items: center;
+  background: var(--primary); color: var(--primary-fg); border-radius: 14px; font-size: 18px; }
+.login-head h1 { font-size: 18px; }
+.login-head p { margin: 4px 0 0; color: var(--fg2); font-size: 12px; }
+.login-card { background: var(--muted); border-radius: 24px; padding: 20px; }
+.login-card label { display: block; font-size: 11px; color: var(--fg2); margin-bottom: 6px; }
+.login-card input {
+  width: 100%; padding: 9px 12px; margin-bottom: 14px; font-size: 14px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--fg);
+}
+.login-card button {
+  width: 100%; padding: 10px; font-size: 14px; font-weight: 500;
+  background: var(--primary); color: var(--primary-fg); border: none; border-radius: 10px; cursor: pointer;
+}
+.login-card button:hover { opacity: .9; }
+.hint { margin: 12px 0 0; font-size: 11px; color: var(--fg2); text-align: center; }
+.err { color: var(--err); font-size: 12.5px; margin: 8px 0 0; }
+.err.banner { background: #fef2f2; border: 1px solid #fecaca; border-radius: 10px; padding: 10px 14px; }
+
+/* 主布局 */
+.shell { display: flex; min-height: 100svh; }
+.sidebar { width: 220px; background: var(--card); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; padding: 16px 12px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
+.brand-icon { width: 34px; height: 34px; display: grid; place-items: center;
+  background: var(--primary); color: var(--primary-fg); border-radius: 10px; font-size: 14px; }
+.brand-name { font-weight: 600; font-size: 14px; }
+.brand-sub { font-size: 11px; color: var(--fg2); }
+.sidebar nav { display: flex; flex-direction: column; gap: 4px; }
+.sidebar nav button {
+  text-align: left; padding: 9px 12px; border: none; background: none; border-radius: 10px;
+  font-size: 13.5px; color: var(--fg2); cursor: pointer;
+}
+.sidebar nav button:hover { background: var(--muted); color: var(--fg); }
+.sidebar nav button.active { background: var(--muted); color: var(--fg); font-weight: 500; }
+.sidebar-foot { margin-top: auto; padding: 8px; }
+.link { background: none; border: none; color: var(--fg2); font-size: 13px; cursor: pointer; padding: 0; }
+.link:hover { color: var(--fg); }
+
+.main { flex: 1; padding: 20px 28px; max-width: 980px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.topbar h2 { font-size: 18px; }
+.badge-group { display: flex; gap: 8px; }
+.badge { background: var(--card); border: 1px solid var(--border); border-radius: 999px;
+  padding: 4px 12px; font-size: 12px; color: var(--fg2); }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 18px 20px; margin-bottom: 16px; }
+.card-head { margin-bottom: 12px; }
+.card-head h3 { font-size: 15px; }
+.card-head p { margin: 4px 0 0; font-size: 12px; color: var(--fg2); }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 500; font-size: 12px; color: var(--fg2);
+  padding: 8px 10px; border-bottom: 1px solid var(--border); }
+td { padding: 10px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+tbody tr:last-child td { border-bottom: none; }
+.ta-r { text-align: right; }
+.empty { text-align: center; color: var(--fg2); }
+button {
+  padding: 6px 14px; font-size: 13px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--card); color: var(--fg);
+}
+button:hover { background: var(--muted); }
+button.danger { color: var(--err); border-color: #fecaca; }
+button.danger:hover { background: #fef2f2; }
+button.mini { padding: 2px 8px; font-size: 11px; margin-left: 6px; border-radius: 6px; }
+button:disabled { opacity: .5; cursor: default; }
+.add-row { display: flex; gap: 8px; margin-top: 14px; }
+.add-row input { flex: 1; padding: 8px 12px; font-size: 13.5px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); }
+.pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
+.pill.on { background: #ecfdf5; color: var(--ok); }
+.pill.off { background: var(--muted); color: var(--fg2); }
+.pill.src { background: #eff6ff; color: var(--accent); }
 </style>
