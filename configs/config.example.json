@@ -6,8 +6,8 @@
   "api_keys": [],
   "admin_password": "",
   "workbuddy": {
-    "enable": false,
-    "auth_dir": "./auths/workbuddy",
+    "enable": true,
+    "auth_dir": "/app/auths/workbuddy",
     "chat_base_cn": "https://copilot.tencent.com",
     "chat_base_global": "https://www.workbuddy.ai",
     "client_version": "",
@@ -17,8 +17,8 @@
     "timeout": "120s"
   },
   "codearts": {
-    "enable": false,
-    "auth_dir": "./auths/codearts",
+    "enable": true,
+    "auth_dir": "/app/auths/codearts",
     "user_data_dir": "",
     "endpoint": "https://snap-access.cn-north-4.myhuaweicloud.com",
     "token_endpoint": "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens",

@@ -38,9 +38,18 @@ export interface ModelEntry {
   enable: boolean
 }
 
+export interface ProviderAccount {
+  id: string
+  provider: string
+  name: string
+  enable: boolean
+  cred_digest: string
+}
+
 export interface AdminState {
   api_keys: APIKey[]
   models: ModelEntry[]
+  accounts: ProviderAccount[]
 }
 
 export const api = {
@@ -54,5 +63,9 @@ export const api = {
   deleteKey: (key: string) =>
     request<{ status: string }>('DELETE', `/api/admin/keys/${encodeURIComponent(key)}`),
   setModel: (name: string, enable: boolean) =>
-    request<{ name: string; enable: boolean }>('PUT', `/api/admin/models/${encodeURIComponent(name)}`, { enable })
+    request<{ name: string; enable: boolean }>('PUT', `/api/admin/models/${encodeURIComponent(name)}`, { enable }),
+  addAccount: (provider: string, name: string, credential: string) =>
+    request<{ id: string; status: string }>('POST', '/api/admin/accounts', { provider, name, credential }),
+  deleteAccount: (id: string) =>
+    request<{ status: string }>('DELETE', `/api/admin/accounts/${encodeURIComponent(id)}`)
 }

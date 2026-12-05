@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
-import { api, type AdminState, type APIKey, type ModelEntry } from './api'
+import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount } from './api'
 
 const loggedIn = ref(false)
 const state = ref<AdminState | null>(null)
@@ -12,8 +12,12 @@ const password = ref('')
 // 密钥表单
 const newKeyName = ref('')
 const newKeyValue = ref('')
-const page = ref<'keys' | 'models'>('keys')
+const page = ref<'keys' | 'models' | 'accounts'>('accounts')
 const showKey = ref<Record<string, boolean>>({})
+// 账号表单
+const accProvider = ref('workbuddy')
+const accName = ref('')
+const accCredential = ref('')
 
 async function load() {
   error.value = ''
@@ -84,10 +88,37 @@ async function toggleModel(m: ModelEntry) {
   }
 }
 
+async function addAccount() {
+  error.value = ''
+  busy.value = true
+  try {
+    await api.addAccount(accProvider.value, accName.value.trim(), accCredential.value.trim())
+    accName.value = ''
+    accCredential.value = ''
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function deleteAccount(id: string) {
+  error.value = ''
+  try {
+    await api.deleteAccount(id)
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
 const keys = computed<APIKey[]>(() => state.value?.api_keys ?? [])
 const models = computed<ModelEntry[]>(() => state.value?.models ?? [])
+const accounts = computed<ProviderAccount[]>(() => state.value?.accounts ?? [])
 const keyCount = computed(() => keys.value.filter(k => k.enable).length)
 const modelCount = computed(() => models.value.filter(m => m.enable).length)
+const accountCount = computed(() => accounts.value.length)
 
 function maskKey(key: string) {
   if (key.length <= 10) return key
@@ -130,6 +161,7 @@ onMounted(load)
         </div>
       </div>
       <nav>
+        <button :class="{ active: page === 'accounts' }" @click="page = 'accounts'">账号</button>
         <button :class="{ active: page === 'keys' }" @click="page = 'keys'">API 密钥</button>
         <button :class="{ active: page === 'models' }" @click="page = 'models'">模型</button>
       </nav>
@@ -140,14 +172,46 @@ onMounted(load)
 
     <main class="main">
       <header class="topbar">
-        <h2>{{ page === 'keys' ? 'API 密钥' : '模型' }}</h2>
+        <h2>{{ page === 'keys' ? 'API 密钥' : page === 'models' ? '模型' : '上游账号' }}</h2>
         <span class="badge-group">
+          <span class="badge">{{ accountCount }} 个账号</span>
           <span class="badge">{{ keyCount }} 个密钥</span>
           <span class="badge">{{ modelCount }} 个模型启用</span>
         </span>
       </header>
 
       <p v-if="error" class="err banner">{{ error }}</p>
+
+      <section v-if="page === 'accounts'" class="card">
+        <div class="card-head">
+          <h3>上游账号</h3>
+          <p>添加 WorkBuddy / CodeArts 账号凭据（JSON），保存后立即生效并自动注入可用模型</p>
+        </div>
+        <table>
+          <thead><tr><th>名称</th><th>Provider</th><th>账号 ID</th><th>凭据</th><th class="ta-r">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="a in accounts" :key="a.id">
+              <td>{{ a.name || '—' }}</td>
+              <td><span class="pill src">{{ a.provider }}</span></td>
+              <td><code>{{ a.id }}</code></td>
+              <td><code class="muted">{{ a.cred_digest }}</code></td>
+              <td class="ta-r"><button class="danger" @click="deleteAccount(a.id)">删除</button></td>
+            </tr>
+            <tr v-if="accounts.length === 0"><td colspan="5" class="empty">暂无账号，在下方添加第一个</td></tr>
+          </tbody>
+        </table>
+        <div class="add-col">
+          <div class="row2">
+            <select v-model="accProvider">
+              <option value="workbuddy">WorkBuddy</option>
+              <option value="codearts">CodeArts</option>
+            </select>
+            <input v-model="accName" placeholder="账号名称，如 主号" />
+          </div>
+          <textarea v-model="accCredential" rows="6" placeholder='粘贴凭据 JSON，如 {"accessToken":"...","uid":"...","domain":"www.codebuddy.cn"} 或 CodeArts session JSON / AK-SK'></textarea>
+          <button :disabled="busy || !accCredential" @click="addAccount">添加账号</button>
+        </div>
+      </section>
 
       <section v-if="page === 'keys'" class="card">
         <div class="card-head">
@@ -294,6 +358,13 @@ button:disabled { opacity: .5; cursor: default; }
 .add-row { display: flex; gap: 8px; margin-top: 14px; }
 .add-row input { flex: 1; padding: 8px 12px; font-size: 13.5px;
   border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); }
+.add-col { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.row2 { display: flex; gap: 8px; }
+.row2 select, .row2 input { flex: 1; padding: 8px 12px; font-size: 13.5px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); }
+textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-monospace, monospace;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--fg); resize: vertical; }
+.add-col > button { align-self: flex-start; padding: 8px 18px; }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
 .pill.on { background: #ecfdf5; color: var(--ok); }
 .pill.off { background: var(--muted); color: var(--fg2); }

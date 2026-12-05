@@ -2,13 +2,11 @@ package codearts
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net/http"
-	"os"
+	"sync"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/protocol"
@@ -18,6 +16,7 @@ import (
 type Provider struct {
 	cfg        Config
 	creds      []*Session
+	muCred     sync.Mutex
 	probe      modelProbeState
 	httpClient *http.Client
 }
@@ -41,10 +40,12 @@ func New(cfg Config) (*Provider, error) {
 	var creds []*Session
 	if cfg.AuthDir != "" {
 		loaded, err := LoadCredentials(cfg.AuthDir)
-		if err != nil && !os.IsNotExist(err) && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("加载 CodeArts 凭据失败: %w", err)
+		// 目录为空/不存在不报错：面板可通过 AddCredential 动态注入账号。
+		if err != nil {
+			creds = nil
+		} else {
+			creds = loaded
 		}
-		creds = loaded
 	}
 	// 传输层：真机验证结论——必须使用 http.DefaultClient（或其等价克隆且不改
 	// TLS/HTTP 协议参数）。任何自定义 Transport 参数组合（禁 h2、精简 keepalive
@@ -157,6 +158,62 @@ func (p *Provider) pickSession() (*Session, error) {
 		return nil, fmt.Errorf("没有可用的 CodeArts 凭据（请在 auth_dir 放置凭据或配置 user_data_dir）")
 	}
 	return p.creds[0], nil
+}
+
+// AddCredential 解析并注入一份凭据（面板动态添加账号）。
+func (p *Provider) AddCredential(credential string) (string, error) {
+	s, err := parseCredentialFile([]byte(credential))
+	if err != nil {
+		return "", err
+	}
+	p.muCred.Lock()
+	id := fmt.Sprintf("ca-%s-%s", MaskLabel(s.AccountLabel), s.UpstreamSessionID()[4:12])
+	p.creds = append(p.creds, s)
+	p.muCred.Unlock()
+	return id, nil
+}
+
+// RemoveCredential 按 ID 移除账号。
+func (p *Provider) RemoveCredential(id string) error {
+	p.muCred.Lock()
+	defer p.muCred.Unlock()
+	out := p.creds[:0]
+	found := false
+	for _, c := range p.creds {
+		if fmt.Sprintf("ca-%s-%s", MaskLabel(c.AccountLabel), c.UpstreamSessionID()[4:12]) == id {
+			found = true
+			continue
+		}
+		out = append(out, c)
+	}
+	p.creds = out
+	if !found {
+		return fmt.Errorf("账号不存在: %s", id)
+	}
+	return nil
+}
+
+// CredentialIDs 返回当前账号 ID 列表。
+func (p *Provider) CredentialIDs() []string {
+	p.muCred.Lock()
+	defer p.muCred.Unlock()
+	out := make([]string, 0, len(p.creds))
+	for _, c := range p.creds {
+		out = append(out, fmt.Sprintf("ca-%s-%s", MaskLabel(c.AccountLabel), c.UpstreamSessionID()[4:12]))
+	}
+	return out
+}
+
+// MaskLabel 账号标签掩码（日志/ID 安全展示）。
+func MaskLabel(label string) string {
+	if label == "" {
+		return "-"
+	}
+	r := []rune(label)
+	if len(r) <= 4 {
+		return "***"
+	}
+	return string(r[:2]) + "***" + string(r[len(r)-2:])
 }
 
 // UpstreamError 是上游错误。

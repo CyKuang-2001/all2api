@@ -8,7 +8,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/protocol"
@@ -19,6 +21,7 @@ import (
 type Provider struct {
 	cfg         Config
 	creds       []*Credential
+	muCred      sync.Mutex
 	httpClient  *http.Client
 	nextCredIdx int
 }
@@ -34,12 +37,10 @@ func New(cfg Config) (*Provider, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 120 * time.Second
 	}
+	// 凭据目录为空不报错：面板可通过 AddCredential 动态注入账号。
 	creds, err := LoadCredentials(cfg.AuthDir)
 	if err != nil {
-		return nil, fmt.Errorf("加载 WorkBuddy 凭据失败: %w", err)
-	}
-	if len(creds) == 0 {
-		return nil, fmt.Errorf("WorkBuddy 凭据目录为空: %s", cfg.AuthDir)
+		creds = nil
 	}
 	// 聊天使用无总超时的客户端；单次读取超时由 Transport + context 管。
 	tr := &http.Transport{
@@ -54,6 +55,59 @@ func New(cfg Config) (*Provider, error) {
 		creds:      creds,
 		httpClient: &http.Client{Transport: tr},
 	}, nil
+}
+
+// AddCredential 解析并注入一份凭据（面板动态添加账号）。
+func (p *Provider) AddCredential(credential string) (string, error) {
+	dir := p.cfg.AuthDir
+	if dir == "" {
+		dir = "."
+	}
+	tmp := dir + "/.panel-" + fmt.Sprintf("%d", time.Now().UnixNano()) + ".json"
+	if err := os.WriteFile(tmp, []byte(credential), 0o600); err != nil {
+		return "", fmt.Errorf("写入临时凭据失败: %w", err)
+	}
+	defer os.Remove(tmp)
+	c, err := LoadCredential(tmp)
+	if err != nil {
+		return "", err
+	}
+	id := fmt.Sprintf("wb-%s", MaskUID(c.UID))
+	p.muCred.Lock()
+	p.creds = append(p.creds, c)
+	p.muCred.Unlock()
+	return id, nil
+}
+
+// RemoveCredential 按 ID 移除账号（ID 形如 wb-uid 掩码）。
+func (p *Provider) RemoveCredential(id string) error {
+	p.muCred.Lock()
+	defer p.muCred.Unlock()
+	out := p.creds[:0]
+	found := false
+	for _, c := range p.creds {
+		if fmt.Sprintf("wb-%s", MaskUID(c.UID)) == id {
+			found = true
+			continue
+		}
+		out = append(out, c)
+	}
+	p.creds = out
+	if !found {
+		return fmt.Errorf("账号不存在: %s", id)
+	}
+	return nil
+}
+
+// CredentialIDs 返回当前账号 ID 列表。
+func (p *Provider) CredentialIDs() []string {
+	p.muCred.Lock()
+	defer p.muCred.Unlock()
+	out := make([]string, 0, len(p.creds))
+	for _, c := range p.creds {
+		out = append(out, fmt.Sprintf("wb-%s", MaskUID(c.UID)))
+	}
+	return out
 }
 
 // Name 返回 Provider 标识。

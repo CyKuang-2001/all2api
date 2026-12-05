@@ -136,6 +136,7 @@ func (a *Application) Run(ctx context.Context) error {
 	mux.Handle("/v1/", inferenceHandler)
 	// 管理 API（默认 admin 账号 + 密码登录，HttpOnly cookie 会话）。
 	adminHandler := admin.New(a.State, a.Store, a.Config.AdminPassword)
+	adminHandler.SetRegistry(a.Registry)
 	if a.Config.AdminPassword == "" {
 		// 自动生成的密码只在启动日志展示一次。
 		log.Printf("未配置 admin_password，已自动生成管理员密码：admin / %s", adminHandler.Password())

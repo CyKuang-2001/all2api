@@ -16,14 +16,24 @@ type ModelEntry struct {
 	Enable   bool   `json:"enable"`
 }
 
-// State 是 all2api 的持久化状态。
-type State struct {
-	SchemaVersion int          `json:"schema_version"`
-	APIKeys       []APIKey     `json:"api_keys"`
-	Models        []ModelEntry `json:"models"`
+// ProviderAccount 是面板管理的上游平台账号（凭据 JSON 原文）。
+type ProviderAccount struct {
+	ID         string `json:"id"`
+	Provider   string `json:"provider"` // workbuddy | codearts
+	Name       string `json:"name"`
+	Credential string `json:"credential"` // 凭据 JSON 原文（敏感，仅存本地 state）
+	Enable     bool   `json:"enable"`
 }
 
-// NewState 创建默认状态：内置一个 echo 模型，密钥为空表示仅本机可免鉴权调用。
+// State 是 all2api 的持久化状态。
+type State struct {
+	SchemaVersion int               `json:"schema_version"`
+	APIKeys       []APIKey          `json:"api_keys"`
+	Models        []ModelEntry      `json:"models"`
+	Accounts      []ProviderAccount `json:"accounts"`
+}
+
+// NewState 创建默认状态：内置一个 echo 模型。
 func NewState() *State {
 	return &State{
 		SchemaVersion: 1,
@@ -31,5 +41,6 @@ func NewState() *State {
 		Models: []ModelEntry{
 			{Name: "echo", Provider: "echo", Actual: "echo", Enable: true},
 		},
+		Accounts: []ProviderAccount{},
 	}
 }

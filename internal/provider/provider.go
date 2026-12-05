@@ -20,3 +20,14 @@ type Provider interface {
 	// ChatStream 执行一次流式聊天，通过回调逐块输出。
 	ChatStream(ctx context.Context, model string, req *protocol.ChatRequest, emit func(*protocol.StreamChunk) error) error
 }
+
+// CredentialAcceptor 是支持面板动态注入账号凭据的 Provider 可选能力。
+// credential 是凭据 JSON 原文；实现负责解析与校验，失败返回错误（面板据此拒绝保存）。
+type CredentialAcceptor interface {
+	// AddCredential 解析并注入一份凭据；返回稳定账号标识。
+	AddCredential(credential string) (string, error)
+	// RemoveCredential 按 ID 移除账号。
+	RemoveCredential(id string) error
+	// Credentials 返回当前账号 ID 列表。
+	CredentialIDs() []string
+}

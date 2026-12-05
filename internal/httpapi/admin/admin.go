@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/domain"
+	"github.com/CyKuang-2001/all2api/internal/provider"
 	"github.com/CyKuang-2001/all2api/internal/storage"
 )
 
@@ -32,6 +33,7 @@ type Handler struct {
 	store    storage.Store
 	password string // 当前管理员密码（admin 账号）
 	sessions map[string]time.Time
+	registry *provider.Registry
 }
 
 // New 创建管理 Handler。
@@ -50,6 +52,9 @@ func New(state *domain.State, store storage.Store, adminPassword string) *Handle
 
 // Password 返回当前管理员密码（首次启动自动生成时用于展示）。
 func (h *Handler) Password() string { return h.password }
+
+// SetRegistry 注入 Provider 注册表（账号动态注入能力用）。
+func (h *Handler) SetRegistry(r *provider.Registry) { h.registry = r }
 
 // generatePassword 生成随机 hex 密码。
 func generatePassword() string {
@@ -82,6 +87,8 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("POST /api/admin/keys", h.guard(h.addKey))
 	mux.HandleFunc("DELETE /api/admin/keys/{key}", h.guard(h.deleteKey))
 	mux.HandleFunc("PUT /api/admin/models/{name}", h.guard(h.setModel))
+	mux.HandleFunc("POST /api/admin/accounts", h.guard(h.addAccount))
+	mux.HandleFunc("DELETE /api/admin/accounts/{id}", h.guard(h.deleteAccount))
 	return mux, nil
 }
 
@@ -209,10 +216,38 @@ func (h *Handler) persist() error {
 }
 
 func (h *Handler) getState(w http.ResponseWriter, r *http.Request) {
+	// 凭据原文不回传前端（避免浏览器缓存/截图泄露），只回掩码摘要。
+	type accView struct {
+		ID         string `json:"id"`
+		Provider   string `json:"provider"`
+		Name       string `json:"name"`
+		Enable     bool   `json:"enable"`
+		CredDigest string `json:"cred_digest"`
+	}
+	accounts := make([]accView, 0, len(h.state.Accounts))
+	for _, a := range h.state.Accounts {
+		accounts = append(accounts, accView{
+			ID: a.ID, Provider: a.Provider, Name: a.Name, Enable: a.Enable,
+			CredDigest: credentialDigest(a.Credential),
+		})
+	}
 	writeOK(w, map[string]any{
 		"api_keys": h.state.APIKeys,
 		"models":   h.state.Models,
+		"accounts": accounts,
 	})
+}
+
+// credentialDigest 返回凭据的掩码摘要。
+func credentialDigest(cred string) string {
+	cred = strings.TrimSpace(cred)
+	if cred == "" {
+		return ""
+	}
+	if len(cred) <= 16 {
+		return "•••"
+	}
+	return cred[:8] + "•••" + fmt.Sprintf("(%d 字节)", len(cred))
 }
 
 func (h *Handler) addKey(w http.ResponseWriter, r *http.Request) {
@@ -302,4 +337,100 @@ func (h *Handler) setModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{"name": name, "enable": *in.Enable})
+}
+
+// addAccount 添加上游平台账号：校验凭据（Provider 解析）→ 注入 Provider →
+// 持久化到 state → 注入该 Provider 的模型。
+func (h *Handler) addAccount(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Provider   string `json:"provider"`
+		Name       string `json:"name"`
+		Credential string `json:"credential"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("请求体解析失败: %v", err))
+		return
+	}
+	if h.registry == nil {
+		writeErr(w, http.StatusInternalServerError, "Provider 注册表未就绪")
+		return
+	}
+	p, ok := h.registry.Get(in.Provider)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("未知 Provider: %s", in.Provider))
+		return
+	}
+	acceptor, ok := p.(provider.CredentialAcceptor)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("Provider %s 不支持动态添加账号", in.Provider))
+		return
+	}
+	id, err := acceptor.AddCredential(in.Credential)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("凭据校验失败: %v", err))
+		return
+	}
+	h.mu.Lock()
+	acc := domain.ProviderAccount{
+		ID: id, Provider: in.Provider, Name: in.Name,
+		Credential: in.Credential, Enable: true,
+	}
+	h.state.Accounts = append(h.state.Accounts, acc)
+	// 注入该 Provider 的模型（去重）。
+	for _, m := range p.Models() {
+		exists := false
+		for _, em := range h.state.Models {
+			if em.Name == m {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			h.state.Models = append(h.state.Models, domain.ModelEntry{
+				Name: m, Provider: in.Provider, Actual: m, Enable: true,
+			})
+		}
+	}
+	h.mu.Unlock()
+	if err := h.persist(); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("保存失败: %v", err))
+		return
+	}
+	writeOK(w, map[string]string{"id": id, "status": "created"})
+}
+
+// deleteAccount 删除账号：移除 Provider 凭据与 state 记录。
+func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	// 先查 Provider（state 移除后就查不到了），再移除两侧。
+	h.mu.Lock()
+	prov := ""
+	found := false
+	out := h.state.Accounts[:0]
+	for _, a := range h.state.Accounts {
+		if a.ID == id {
+			found = true
+			prov = a.Provider
+			continue
+		}
+		out = append(out, a)
+	}
+	h.state.Accounts = out
+	h.mu.Unlock()
+	if !found {
+		writeErr(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	if h.registry != nil {
+		if p, ok := h.registry.Get(prov); ok {
+			if acceptor, ok := p.(provider.CredentialAcceptor); ok {
+				_ = acceptor.RemoveCredential(id) // Provider 侧不存在时不阻塞删除
+			}
+		}
+	}
+	if err := h.persist(); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("保存失败: %v", err))
+		return
+	}
+	writeOK(w, map[string]string{"status": "deleted"})
 }
