@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -235,9 +236,31 @@ func (p *Provider) doRequest(ctx context.Context, req *protocol.ChatRequest, mod
 	return resp, c, nil, nil
 }
 
+// isContentBlocked 判断错误是否为内容审核拦截（11-128）——参考定性为误杀，降级重试不罚号。
+func isContentBlocked(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ue *UpstreamError
+	if errors.As(err, &ue) {
+		return ue.Kind == "content_blocked"
+	}
+	return false
+}
+
 // Chat 执行非流式聊天（上游只给 SSE，本地聚合）。
 func (p *Provider) Chat(ctx context.Context, model string, req *protocol.ChatRequest) (*protocol.ChatResponse, error) {
 	resp, c, _, err := p.doRequest(ctx, req, model)
+	if isContentBlocked(err) {
+		// 内容审核误杀：延迟 2s 重试一次（窗口边界首个大请求常被拦，重试多放行；
+		// 对齐参考 ErrContentBlocked 的"网关降级重试"策略）。
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(2 * time.Second):
+		}
+		resp, c, _, err = p.doRequest(ctx, req, model)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +277,14 @@ func (p *Provider) Chat(ctx context.Context, model string, req *protocol.ChatReq
 // ChatStream 执行流式聊天，逐块透传。
 func (p *Provider) ChatStream(ctx context.Context, model string, req *protocol.ChatRequest, emit func(*protocol.StreamChunk) error) error {
 	resp, _, _, err := p.doRequest(ctx, req, model)
+	if isContentBlocked(err) {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+		}
+		resp, _, _, err = p.doRequest(ctx, req, model)
+	}
 	if err != nil {
 		return err
 	}
@@ -302,6 +333,11 @@ func classify(status int, body string) string {
 			return "hard_credit"
 		}
 		return "soft_rate"
+	}
+	// 内容审核拦截（11-128 "Illegal API invocation from an unapproved channel"）：
+	// 参考项目定性为"合法流量被审核误杀，非账号问题"，策略是降级重试（不罚号）。
+	if strings.Contains(lower, "11-128") || strings.Contains(lower, "unapproved channel") || strings.Contains(lower, "illegal api invocation") {
+		return "content_blocked"
 	}
 	if strings.Contains(lower, "11140") || strings.Contains(lower, "request illegal") {
 		return "account_fault"
