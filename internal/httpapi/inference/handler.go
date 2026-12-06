@@ -146,7 +146,15 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, p provider.Prov
 		return protocol.WriteStreamChunk(w, flusher, chunk)
 	})
 	if err != nil {
-		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", `{"message":"`+err.Error()+`"}`)
+		// OpenAI 兼容错误事件：payload 必须经 json.Marshal 转义——
+		// 上游错误文本常含引号/JSON 片段，字符串拼接会产生非法 JSON（客户端报 malformed SSE）。
+		payload, _ := json.Marshal(map[string]any{
+			"error": map[string]string{
+				"message": err.Error(),
+				"type":    "server_error",
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 		flusher.Flush()
 		return
 	}
