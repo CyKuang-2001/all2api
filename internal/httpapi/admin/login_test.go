@@ -8,6 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CyKuang-2001/all2api/internal/domain"
+	"github.com/CyKuang-2001/all2api/internal/protocol"
+	"github.com/CyKuang-2001/all2api/internal/provider"
+	"github.com/CyKuang-2001/all2api/internal/storage"
 )
 
 // fakeLoginUpstream 模拟 WorkBuddy 登录上游三段式：state → token → account。
@@ -38,6 +43,71 @@ func setupLoginUpstream(t *testing.T) (*httptest.Server, *loginFlowState) {
 	})
 	srv := httptest.NewServer(mux)
 	return srv, st
+}
+
+type fakeCodeArtsLoginProvider struct {
+	creds map[string]string
+}
+
+func (p *fakeCodeArtsLoginProvider) Name() string     { return "codearts" }
+func (p *fakeCodeArtsLoginProvider) Models() []string { return []string{"ca-test"} }
+func (p *fakeCodeArtsLoginProvider) Chat(context.Context, string, *protocol.ChatRequest) (*protocol.ChatResponse, error) {
+	return nil, nil
+}
+func (p *fakeCodeArtsLoginProvider) ChatStream(context.Context, string, *protocol.ChatRequest, func(*protocol.StreamChunk) error) error {
+	return nil
+}
+func (p *fakeCodeArtsLoginProvider) StartCodeArtsLogin() (string, string, string, error) {
+	return "login-state", "https://codearts.example/authorize", "http://127.0.0.1:12345/oauth/callback", nil
+}
+func (p *fakeCodeArtsLoginProvider) PollCodeArtsLogin(state string) (provider.CodeArtsLoginResult, error) {
+	if state != "login-state" {
+		return provider.CodeArtsLoginResult{Status: "invalid"}, nil
+	}
+	return provider.CodeArtsLoginResult{Status: "ready", AccountID: "ca-account", Name: "CodeArts 测试账号", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)}, nil
+}
+func (p *fakeCodeArtsLoginProvider) SubmitCodeArtsCallback(state, callbackURL string) error {
+	p.creds[state] = callbackURL
+	return nil
+}
+
+func TestCodeArtsLoginFlowPersistsOnlyAccountMetadata(t *testing.T) {
+	loginProvider := &fakeCodeArtsLoginProvider{creds: map[string]string{}}
+	reg := provider.NewRegistry()
+	if err := reg.Register(loginProvider); err != nil {
+		t.Fatal(err)
+	}
+	state := domain.NewState()
+	h := New(state, storage.NewJSONStore(t.TempDir()+"/state.json"), "test-pass")
+	h.SetRegistry(reg)
+	mux, err := h.Routes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := loginReq(t, mux, "admin", "test-pass")
+	cookie := login.Result().Cookies()[0]
+
+	start := authedReq(t, mux, cookie, http.MethodPost, "/api/admin/accounts/login/start", `{"provider":"codearts"}`)
+	if start.Code != http.StatusOK || !strings.Contains(start.Body.String(), "callback_url") {
+		t.Fatalf("start: %d %s", start.Code, start.Body.String())
+	}
+	callback := authedReq(t, mux, cookie, http.MethodPost, "/api/admin/accounts/login/callback", `{"state":"login-state","callback_url":"http://127.0.0.1:12345/oauth/callback?code=abc"}`)
+	if callback.Code != http.StatusOK {
+		t.Fatalf("callback: %d %s", callback.Code, callback.Body.String())
+	}
+	poll := authedReq(t, mux, cookie, http.MethodGet, "/api/admin/accounts/login/poll?state=login-state", "")
+	if poll.Code != http.StatusOK || !strings.Contains(poll.Body.String(), `"status":"ready"`) {
+		t.Fatalf("poll: %d %s", poll.Code, poll.Body.String())
+	}
+	if len(state.Accounts) != 1 || !strings.Contains(state.Accounts[0].Credential, `"credential_source":"auth_dir"`) ||
+		strings.Contains(state.Accounts[0].Credential, "refresh_token") || strings.Contains(state.Accounts[0].Credential, "access_key") {
+		t.Fatalf("state must contain only safe account metadata: %+v", state.Accounts)
+	}
+	_, nickname, _, expiresAt, _ := credentialStatusFields(state.Accounts[0].Credential)
+	status, _, _ := accountStatus(expiresAt, false)
+	if nickname != "CodeArts 测试账号" || status != "online" {
+		t.Fatalf("safe account metadata did not preserve display status: name=%q status=%q", nickname, status)
+	}
 }
 
 type loginFlowState struct {

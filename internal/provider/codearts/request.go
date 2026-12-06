@@ -23,6 +23,15 @@ func buildUpstreamBody(req *protocol.ChatRequest, actualModel string) ([]byte, e
 	if req.MaxTokens != nil {
 		obj["max_tokens"] = *req.MaxTokens
 	}
+	if len(req.Tools) > 0 {
+		obj["tools"] = req.Tools
+	}
+	if len(req.ToolChoice) > 0 {
+		obj["tool_choice"] = req.ToolChoice
+	}
+	if req.ParallelToolCalls != nil {
+		obj["parallel_tool_calls"] = *req.ParallelToolCalls
+	}
 	b, err := json.Marshal(obj)
 	if err != nil {
 		return nil, fmt.Errorf("序列化上游请求体失败: %w", err)

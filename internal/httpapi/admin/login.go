@@ -180,6 +180,21 @@ func (h *Handler) loginStartHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("未知 Provider: %s", in.Provider))
 		return
 	}
+	if codeartsLogin, ok := p.(provider.CodeArtsBrowserLogin); ok {
+		state, authURL, callbackURL, err := codeartsLogin.StartCodeArtsLogin()
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		h.mu.Lock()
+		if h.codeartsLoginFlows == nil {
+			h.codeartsLoginFlows = map[string]*codeartsLoginFlow{}
+		}
+		h.codeartsLoginFlows[state] = &codeartsLoginFlow{provider: codeartsLogin}
+		h.mu.Unlock()
+		writeOK(w, map[string]string{"state": state, "auth_url": authURL, "callback_url": callbackURL, "provider": in.Provider})
+		return
+	}
 	redirector, ok := p.(provider.LoginRedirector)
 	if !ok {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("Provider %s 不支持跳转登录", in.Provider))
@@ -210,7 +225,48 @@ func (h *Handler) loginPollHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	flow, ok := h.loginFlows[state]
+	codeartsFlow := h.codeartsLoginFlows[state]
 	h.mu.Unlock()
+	if codeartsFlow != nil {
+		res, err := codeartsFlow.provider.PollCodeArtsLogin(state)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		if res.Status == "ready" {
+			credentialMetadata, _ := json.Marshal(map[string]any{
+				"credential_source": "auth_dir",
+				"account":           map[string]string{"label": res.Name},
+				"expires_at":        res.ExpiresAt,
+			})
+			h.mu.Lock()
+			if !codeartsFlow.saved {
+				codeartsFlow.saved = true
+				exists := false
+				for _, account := range h.state.Accounts {
+					if account.ID == res.AccountID {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					h.state.Accounts = append(h.state.Accounts, domain.ProviderAccount{
+						ID: res.AccountID, Provider: "codearts", Name: res.Name, Credential: string(credentialMetadata), Enable: true,
+					})
+				}
+			}
+			h.mu.Unlock()
+			if err := h.persist(); err != nil {
+				writeErr(w, http.StatusInternalServerError, fmt.Sprintf("保存账号状态失败: %v", err))
+				return
+			}
+		}
+		writeOK(w, map[string]any{
+			"status": res.Status, "message": res.Message, "account_id": res.AccountID,
+			"nickname": res.Name, "expires_at": res.ExpiresAt,
+		})
+		return
+	}
 	if !ok {
 		writeOK(w, loginResult{Status: "invalid"})
 		return
@@ -244,6 +300,30 @@ func (h *Handler) loginPollHandler(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	res.Domain = id // 复用字段返回账号 ID
 	writeOK(w, res)
+}
+
+// loginCallbackHandler 接收远端浏览器未能访问网关回环地址时粘贴的 OAuth 回调 URL。
+func (h *Handler) loginCallbackHandler(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		State       string `json:"state"`
+		CallbackURL string `json:"callback_url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in); err != nil || in.State == "" || in.CallbackURL == "" {
+		writeErr(w, http.StatusBadRequest, "state 和 callback_url 不能为空")
+		return
+	}
+	h.mu.Lock()
+	flow := h.codeartsLoginFlows[in.State]
+	h.mu.Unlock()
+	if flow == nil {
+		writeErr(w, http.StatusNotFound, "登录会话不存在或已过期")
+		return
+	}
+	if err := flow.provider.SubmitCodeArtsCallback(in.State, in.CallbackURL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"accepted": true, "message": "已收到授权回调，正在换取凭据"})
 }
 
 // injectCredential 按 Provider 名注入凭据并持久化（addAccount 的复用入口）。

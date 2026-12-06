@@ -90,9 +90,11 @@ export const api = {
   deleteAccount: (id: string) =>
     request<{ status: string }>('DELETE', `/api/admin/accounts/${encodeURIComponent(id)}`),
   loginStart: (provider: string) =>
-    request<{ state: string; auth_url: string; provider: string }>('POST', '/api/admin/accounts/login/start', { provider }),
+    request<{ state: string; auth_url: string; callback_url?: string; provider: string }>('POST', '/api/admin/accounts/login/start', { provider }),
   loginPoll: (state: string) =>
     request<LoginPollResult>('GET', `/api/admin/accounts/login/poll?state=${encodeURIComponent(state)}`),
+  loginCallback: (state: string, callbackUrl: string) =>
+    request<{ accepted: boolean; message: string }>('POST', '/api/admin/accounts/login/callback', { state, callback_url: callbackUrl }),
   refreshModels: () =>
     request<{ refreshed: { provider: string; models: string[] }[] }>('POST', '/api/admin/models/refresh'),
   accountCredits: (id: string) =>
@@ -142,11 +144,13 @@ export interface UsageSummary {
 }
 
 export interface LoginPollResult {
-  status: 'waiting' | 'ready' | 'expired' | 'invalid' | 'save_failed'
+  status: 'waiting' | 'ready' | 'expired' | 'invalid' | 'save_failed' | 'failed'
   uid?: string
   nickname?: string
   access_token?: string
   expires_at?: number
   domain?: string
   realm?: string
+  message?: string
+  account_id?: string
 }

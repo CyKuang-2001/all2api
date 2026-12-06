@@ -35,7 +35,13 @@ type Handler struct {
 	sessions map[string]time.Time
 	registry *provider.Registry
 	// loginFlows 进行中的跳转登录流程（state → flow）
-	loginFlows map[string]*loginFlow
+	loginFlows         map[string]*loginFlow
+	codeartsLoginFlows map[string]*codeartsLoginFlow
+}
+
+type codeartsLoginFlow struct {
+	provider provider.CodeArtsBrowserLogin
+	saved    bool
 }
 
 // New 创建管理 Handler。
@@ -98,6 +104,7 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("GET /api/admin/usage/summary", h.guard(h.usageSummaryHandler))
 	mux.HandleFunc("POST /api/admin/accounts/login/start", h.guard(h.loginStartHandler))
 	mux.HandleFunc("GET /api/admin/accounts/login/poll", h.guard(h.loginPollHandler))
+	mux.HandleFunc("POST /api/admin/accounts/login/callback", h.guard(h.loginCallbackHandler))
 	return mux, nil
 }
 
@@ -362,7 +369,11 @@ func (h *Handler) accountCredits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	credits, ok, msg := fetcher.FetchCredits(id)
-	writeOK(w, map[string]any{"id": id, "credits": credits, "ok": ok, "message": msg})
+	var reportedCredits any
+	if ok {
+		reportedCredits = credits
+	}
+	writeOK(w, map[string]any{"id": id, "credits": reportedCredits, "ok": ok, "message": msg})
 }
 
 // findProviderOf 从 state 找账号对应的 Provider。
@@ -514,11 +525,13 @@ func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	prov := ""
 	found := false
+	var removed domain.ProviderAccount
 	out := h.state.Accounts[:0]
 	for _, a := range h.state.Accounts {
 		if a.ID == id {
 			found = true
 			prov = a.Provider
+			removed = a
 			continue
 		}
 		out = append(out, a)
@@ -532,7 +545,13 @@ func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	if h.registry != nil {
 		if p, ok := h.registry.Get(prov); ok {
 			if acceptor, ok := p.(provider.CredentialAcceptor); ok {
-				_ = acceptor.RemoveCredential(id) // Provider 侧不存在时不阻塞删除
+				if err := acceptor.RemoveCredential(id); err != nil && prov == "codearts" {
+					h.mu.Lock()
+					h.state.Accounts = append(h.state.Accounts, removed)
+					h.mu.Unlock()
+					writeErr(w, http.StatusInternalServerError, fmt.Sprintf("删除 CodeArts 凭据失败: %v", err))
+					return
+				}
 			}
 		}
 	}

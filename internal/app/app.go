@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -69,10 +71,17 @@ func Build(cfg config.Config) (*Application, error) {
 	}
 	// CodeArts Provider 按配置启用；无凭据时也能启动（运行时模型探测失败会走配置兜底）。
 	if cfg.CodeArts.Enable {
+		callbackPort := 0
+		if _, rawPort, err := net.SplitHostPort(cfg.Listen); err == nil {
+			if port, err := strconv.Atoi(rawPort); err == nil && port >= 10000 {
+				callbackPort = port
+			}
+		}
 		caCfg := codearts.Config{
 			Enable: cfg.CodeArts.Enable, AuthDir: cfg.CodeArts.AuthDir,
-			UserDataDir: cfg.CodeArts.UserDataDir,
-			Endpoint:    cfg.CodeArts.Endpoint, TokenEndpoint: cfg.CodeArts.TokenEndpoint,
+			CallbackPort: callbackPort,
+			UserDataDir:  cfg.CodeArts.UserDataDir,
+			Endpoint:     cfg.CodeArts.Endpoint, TokenEndpoint: cfg.CodeArts.TokenEndpoint,
 			Timeout: cfg.CodeArts.Timeout.Duration, Models: cfg.CodeArts.Models,
 			IdentityHeaders: cfg.CodeArts.IdentityHeaders,
 		}
@@ -97,7 +106,7 @@ func Build(cfg config.Config) (*Application, error) {
 	}
 	// 恢复面板动态添加的账号：state 中的凭据重新注入各 Provider（重启不丢账号）。
 	for _, acc := range st.Accounts {
-		if !acc.Enable {
+		if !acc.Enable || acc.Credential == "" || (acc.Provider == "codearts" && codearts.IsLoginCredentialReference(acc.Credential)) {
 			continue
 		}
 		p, ok := reg.Get(acc.Provider)
@@ -172,6 +181,11 @@ func (a *Application) Run(ctx context.Context) error {
 		return fmt.Errorf("创建管理路由失败: %w", err)
 	}
 	mux.Handle("/api/admin/", adminMux)
+	if codeartsProvider, ok := a.Registry.Get("codearts"); ok {
+		if callback, ok := codeartsProvider.(provider.CodeArtsCallbackHandler); ok {
+			mux.Handle("GET /oauth/callback", callback.CodeArtsOAuthCallback())
+		}
+	}
 	// 管理前端静态页（embed dist；见 internal/webui）。
 	mux.Handle("/", webui.Handler())
 

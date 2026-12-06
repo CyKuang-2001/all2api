@@ -1,12 +1,174 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/CyKuang-2001/all2api/internal/domain"
+	"github.com/CyKuang-2001/all2api/internal/protocol"
+	"github.com/CyKuang-2001/all2api/internal/provider"
+	"github.com/CyKuang-2001/all2api/internal/storage"
 )
+
+type liveExpiryTestProvider struct {
+	expires        map[string]time.Time
+	refreshExpiry  time.Time
+	credits        float64
+	creditsOK      bool
+	creditsMessage string
+}
+
+func (p *liveExpiryTestProvider) Name() string     { return "codearts" }
+func (p *liveExpiryTestProvider) Models() []string { return nil }
+func (p *liveExpiryTestProvider) Chat(context.Context, string, *protocol.ChatRequest) (*protocol.ChatResponse, error) {
+	return nil, nil
+}
+func (p *liveExpiryTestProvider) ChatStream(context.Context, string, *protocol.ChatRequest, func(*protocol.StreamChunk) error) error {
+	return nil
+}
+func (p *liveExpiryTestProvider) CredentialExpiry(id string) (time.Time, bool) {
+	expiresAt, ok := p.expires[id]
+	return expiresAt, ok
+}
+func (p *liveExpiryTestProvider) RefreshCredential(_ context.Context, id string) error {
+	if _, ok := p.expires[id]; ok && !p.refreshExpiry.IsZero() {
+		p.expires[id] = p.refreshExpiry
+	}
+	return nil
+}
+func (p *liveExpiryTestProvider) FetchCredits(string) (float64, bool, string) {
+	return p.credits, p.creditsOK, p.creditsMessage
+}
+
+func TestListAccountsLiveExpiry(t *testing.T) {
+	storedExpiry := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	liveExpiry := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	p := &liveExpiryTestProvider{expires: map[string]time.Time{
+		"ca-live":     liveExpiry,
+		"ca-disabled": liveExpiry,
+	}}
+	registry := provider.NewRegistry()
+	if err := registry.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	state := &domain.State{Accounts: []domain.ProviderAccount{
+		{ID: "ca-live", Provider: "codearts", Credential: `{"expires_at":"2020-01-01T00:00:00Z"}`, Enable: true},
+		{ID: "missing-provider", Provider: "unknown", Credential: `{"expires_at":"2020-01-01T00:00:00Z"}`, Enable: true},
+		{ID: "missing-id", Provider: "codearts", Credential: `{"expires_at":"2020-01-01T00:00:00Z"}`, Enable: true},
+		{ID: "ca-disabled", Provider: "codearts", Credential: `{"expires_at":"2020-01-01T00:00:00Z"}`, Enable: false},
+	}}
+	h := New(state, storage.NewJSONStore(t.TempDir()+"/state.json"), "test-pass")
+	h.SetRegistry(registry)
+	rec := httptest.NewRecorder()
+	h.listAccounts(rec, httptest.NewRequest(http.MethodGet, "/api/admin/accounts", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list accounts status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Accounts []accountView `json:"accounts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Accounts) != 4 {
+		t.Fatalf("accounts=%d want 4", len(out.Accounts))
+	}
+	if got := out.Accounts[0]; got.ExpiresAt != liveExpiry.Format(time.RFC3339) || got.Status != "online" {
+		t.Errorf("live account expiry/status=%q/%q", got.ExpiresAt, got.Status)
+	}
+	if got := out.Accounts[1]; got.ExpiresAt != storedExpiry.Format(time.RFC3339) {
+		t.Errorf("fallback expiry=%q want %q", got.ExpiresAt, storedExpiry.Format(time.RFC3339))
+	}
+	if got := out.Accounts[2]; got.ExpiresAt != storedExpiry.Format(time.RFC3339) {
+		t.Errorf("unmatched account fallback expiry=%q want %q", got.ExpiresAt, storedExpiry.Format(time.RFC3339))
+	}
+	if got := out.Accounts[3]; got.ExpiresAt != liveExpiry.Format(time.RFC3339) || got.Status != "disabled" {
+		t.Errorf("disabled account expiry/status=%q/%q", got.ExpiresAt, got.Status)
+	}
+}
+
+func TestListAccountsRefreshesCredentialBeforeReadingExpiry(t *testing.T) {
+	oldExpiry := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	refreshedExpiry := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	p := &liveExpiryTestProvider{
+		expires:       map[string]time.Time{"ca-refresh": oldExpiry},
+		refreshExpiry: refreshedExpiry,
+	}
+	registry := provider.NewRegistry()
+	if err := registry.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	state := &domain.State{Accounts: []domain.ProviderAccount{{
+		ID: "ca-refresh", Provider: "codearts", Credential: `{"expires_at":"2020-01-01T00:00:00Z"}`, Enable: true,
+	}}}
+	h := New(state, storage.NewJSONStore(t.TempDir()+"/state.json"), "test-pass")
+	h.SetRegistry(registry)
+	rec := httptest.NewRecorder()
+	h.listAccounts(rec, httptest.NewRequest(http.MethodGet, "/api/admin/accounts", nil))
+	var out struct {
+		Accounts []accountView `json:"accounts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Accounts) != 1 || out.Accounts[0].ExpiresAt != refreshedExpiry.Format(time.RFC3339) || out.Accounts[0].Status != "online" {
+		t.Fatalf("refreshed account = %+v", out.Accounts)
+	}
+}
+
+func TestAccountCreditsUsesProviderFetcher(t *testing.T) {
+	p := &liveExpiryTestProvider{
+		expires:   map[string]time.Time{"ca-live": time.Now()},
+		credits:   679,
+		creditsOK: true,
+	}
+	registry := provider.NewRegistry()
+	if err := registry.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	h := New(&domain.State{Accounts: []domain.ProviderAccount{{ID: "ca-live", Provider: "codearts"}}}, storage.NewJSONStore(t.TempDir()+"/state.json"), "test-pass")
+	h.SetRegistry(registry)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/accounts/ca-live/credits", nil)
+	req.SetPathValue("id", "ca-live")
+	h.accountCredits(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"credits":679`) {
+		t.Fatalf("credits response status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAccountCreditsDoesNotReturnZeroOnQueryFailure(t *testing.T) {
+	p := &liveExpiryTestProvider{
+		expires:        map[string]time.Time{"ca-live": time.Now()},
+		creditsMessage: "上游查询失败",
+	}
+	registry := provider.NewRegistry()
+	if err := registry.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	h := New(&domain.State{Accounts: []domain.ProviderAccount{{ID: "ca-live", Provider: "codearts"}}}, storage.NewJSONStore(t.TempDir()+"/state.json"), "test-pass")
+	h.SetRegistry(registry)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/accounts/ca-live/credits", nil)
+	req.SetPathValue("id", "ca-live")
+	h.accountCredits(rec, req)
+	var out struct {
+		Credits *float64 `json:"credits"`
+		OK      bool     `json:"ok"`
+		Message string   `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Credits != nil || out.OK || out.Message != "上游查询失败" {
+		t.Fatalf("failed credits response=%+v, want null/false/error", out)
+	}
+}
 
 func newTestAdmin(t *testing.T, adminPassword string) (http.Handler, string) {
 	t.Helper()

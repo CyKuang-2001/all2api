@@ -12,6 +12,7 @@ const (
 type Config struct {
 	Enable          bool              `json:"enable"`
 	AuthDir         string            `json:"auth_dir"`
+	CallbackPort    int               `json:"callback_port,omitempty"`
 	UserDataDir     string            `json:"user_data_dir"`
 	Endpoint        string            `json:"endpoint"`
 	TokenEndpoint   string            `json:"token_endpoint"`
@@ -23,6 +24,7 @@ type Config struct {
 // DefaultConfig 返回默认配置。
 func DefaultConfig() Config {
 	return Config{
+		AuthDir:       "./auths/codearts",
 		Endpoint:      defaultEndpoint,
 		TokenEndpoint: defaultTokenEndpoint,
 		Timeout:       120 * time.Second,

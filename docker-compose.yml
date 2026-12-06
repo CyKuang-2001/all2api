@@ -8,7 +8,6 @@ services:
       - "127.0.0.1:18630:18630"
     environment:
       TZ: Asia/Shanghai
-      ALL2API_DIAG_BODY: "1"
     volumes:
       - ./data:/app/data
       - ./auths:/app/auths

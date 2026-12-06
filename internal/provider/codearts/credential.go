@@ -114,6 +114,15 @@ func LoadCredentials(dir string) ([]*Session, error) {
 	return out, nil
 }
 
+// IsLoginCredentialReference 报告 JSON 是否是浏览器授权账号的非敏感状态引用。
+// 实际凭据由 New 从 auth_dir 加载，因此启动恢复时不能重复注入该元数据。
+func IsLoginCredentialReference(raw string) bool {
+	var reference struct {
+		Source string `json:"credential_source"`
+	}
+	return json.Unmarshal([]byte(raw), &reference) == nil && reference.Source == "auth_dir"
+}
+
 // parseCredentialFile 解析单个凭据文件：AK/SK 扁平形或参考 session 嵌套形。
 func parseCredentialFile(raw []byte) (*Session, error) {
 	var probe map[string]json.RawMessage

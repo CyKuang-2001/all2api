@@ -9,6 +9,19 @@ import (
 	"github.com/CyKuang-2001/all2api/internal/protocol"
 )
 
+func TestStableIDMatchesWorkBuddyAccountFingerprint(t *testing.T) {
+	const uid = "test-user-id"
+	cases := map[string]string{
+		"machine": "a0421677a33fb36a938312b00fee8ac6e36c",
+		"session": "4def071ed527054f72f71fcde6d94298ab31",
+	}
+	for purpose, want := range cases {
+		if got := stableID(uid, purpose); got != want {
+			t.Errorf("stableID(%q, %q) = %q, want %q", uid, purpose, got, want)
+		}
+	}
+}
+
 func TestApplyHeaders(t *testing.T) {
 	p := &Provider{cfg: DefaultConfig()}
 	c := &Credential{AccessToken: "SECRET_TOKEN", RefreshToken: "REFRESH", UID: "u123456", Realm: "cn", Domain: "www.codebuddy.cn"}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
+import { onMounted, onUnmounted, ref, computed, watch } from 'vue'
 import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount, type AccountView, type UsageSummary, type RequestLog } from './api'
 import { afterLogin, currentRoute, navigate, requireAuthRoute, type Route } from './router'
 
@@ -22,9 +22,11 @@ const loginPhase = ref<'idle' | 'waiting' | 'success' | 'error'>('idle')
 const loginMessage = ref('')
 const loginAuthURL = ref('')
 const loginState = ref('')
+const loginCallbackURL = ref('')
+const callbackURLInput = ref('')
 let pollTimer: number | null = null
 // 积分缓存：账号 ID → { credits, ok }
-const creditsMap = ref<Record<string, { credits: number | null; ok: boolean }>>({})
+const creditsMap = ref<Record<string, { credits: number | null; ok: boolean; message: string }>>({})
 const creditsBusy = ref(false)
 
 async function loadCredits() {
@@ -32,12 +34,14 @@ async function loadCredits() {
   creditsBusy.value = true
   try {
     await Promise.all(accountViews.value
-      .filter(a => a.provider === 'workbuddy')
+      .filter(a => a.provider === 'workbuddy' || a.provider === 'codearts')
       .map(async a => {
         try {
           const res = await api.accountCredits(a.id)
-          creditsMap.value[a.id] = { credits: res.credits, ok: res.ok }
-        } catch { /* 单账号失败忽略 */ }
+          creditsMap.value[a.id] = { credits: res.credits, ok: res.ok, message: res.message }
+        } catch (e) {
+          creditsMap.value[a.id] = { credits: null, ok: false, message: e instanceof Error ? e.message : String(e) }
+        }
       }))
   } finally {
     creditsBusy.value = false
@@ -48,6 +52,19 @@ const accountViews = ref<AccountView[]>([])
 const accSearch = ref('')
 const statusFilter = ref<'all' | 'online' | 'expiring' | 'expired' | 'disabled'>('all')
 const addDialogOpen = ref(false)
+let accountsRefreshTimer: number | null = null
+
+watch(page, currentPage => {
+  if (accountsRefreshTimer !== null) {
+    window.clearInterval(accountsRefreshTimer)
+    accountsRefreshTimer = null
+  }
+  if (currentPage === 'accounts') {
+    accountsRefreshTimer = window.setInterval(() => {
+      loadAccounts()
+    }, 30_000)
+  }
+})
 
 async function loadAccounts() {
   try {
@@ -214,6 +231,8 @@ async function addAccount() {
     const res = await api.loginStart(accProvider.value)
     loginState.value = res.state
     loginAuthURL.value = res.auth_url
+    loginCallbackURL.value = res.callback_url || ''
+    callbackURLInput.value = ''
     loginPhase.value = 'waiting'
     loginMessage.value = '已打开授权页面，请在完成后回到此处等待结果'
     window.open(res.auth_url, '_blank')
@@ -251,6 +270,10 @@ function startPolling() {
         stopPolling()
         loginPhase.value = 'error'
         loginMessage.value = '授权成功但保存失败：' + (res.nickname || '')
+      } else if (res.status === 'failed') {
+        stopPolling()
+        loginPhase.value = 'error'
+        loginMessage.value = res.message || 'CodeArts 登录失败'
       }
     } catch { /* 单次失败忽略，连续失败由过期机制兜底 */ }
   }, 2000)
@@ -268,6 +291,18 @@ function cancelLogin() {
   loginPhase.value = 'idle'
   loginState.value = ''
   loginAuthURL.value = ''
+  loginCallbackURL.value = ''
+  callbackURLInput.value = ''
+}
+
+async function submitCodeArtsCallback() {
+  try {
+    const result = await api.loginCallback(loginState.value, callbackURLInput.value.trim())
+    loginMessage.value = result.message
+    callbackURLInput.value = ''
+  } catch (e) {
+    loginMessage.value = e instanceof Error ? e.message : String(e)
+  }
 }
 
 async function deleteAccount(id: string) {
@@ -384,6 +419,14 @@ onMounted(() => {
   window.addEventListener('hashchange', onHashChange)
   load()
   loadAccounts()
+})
+
+onUnmounted(() => {
+  window.removeEventListener('hashchange', onHashChange)
+  if (accountsRefreshTimer !== null) {
+    window.clearInterval(accountsRefreshTimer)
+    accountsRefreshTimer = null
+  }
 })
 </script>
 
@@ -565,9 +608,9 @@ onMounted(() => {
                   </span>
                 </td>
                 <td>
-                  <span v-if="a.provider === 'workbuddy' && creditsMap[a.id]" class="credits">
-                    <span class="credits-num" :class="{ low: (creditsMap[a.id].credits ?? 0) < 200 }">{{ fmtCredits(creditsMap[a.id].credits) }}</span>
-                    <span class="pill mini-pill" :class="creditsMap[a.id].ok ? 'on' : 'off'">实时</span>
+                  <span v-if="(a.provider === 'workbuddy' || a.provider === 'codearts') && creditsMap[a.id]" class="credits" :title="creditsMap[a.id].message">
+                    <span class="credits-num" :class="{ low: creditsMap[a.id].ok && (creditsMap[a.id].credits ?? 0) < 200 }">{{ creditsMap[a.id].ok ? fmtCredits(creditsMap[a.id].credits) : '—' }}</span>
+                    <span class="pill mini-pill" :class="creditsMap[a.id].ok ? 'on' : 'off'">{{ creditsMap[a.id].ok ? '实时' : '未获取' }}</span>
                   </span>
                   <span v-else class="muted small">—</span>
                 </td>
@@ -603,7 +646,7 @@ onMounted(() => {
               <div class="row2">
                 <select v-model="accProvider">
                   <option value="workbuddy">WorkBuddy（跳转登录）</option>
-                  <option value="codearts" disabled>CodeArts（暂不支持跳转，后续支持）</option>
+                  <option value="codearts">CodeArts（浏览器授权）</option>
                 </select>
               </div>
               <div class="add-actions">
@@ -616,6 +659,12 @@ onMounted(() => {
                 <div class="spinner"></div>
                 <p>{{ loginMessage }}</p>
                 <p class="hint">授权页面在新窗口打开；完成后此处会自动确认（最多等 5 分钟）</p>
+                <template v-if="accProvider === 'codearts'">
+                  <p class="hint">Docker 或远程部署时，授权页可能无法访问网关回环地址。请复制授权完成后浏览器地址栏中的回调 URL 粘贴到这里。</p>
+                  <code v-if="loginCallbackURL" class="callback-url">{{ loginCallbackURL }}</code>
+                  <textarea v-model="callbackURLInput" rows="2" placeholder="粘贴授权完成后的回调 URL"></textarea>
+                  <button :disabled="!callbackURLInput.trim()" @click="submitCodeArtsCallback">提交授权回调</button>
+                </template>
                 <a v-if="loginAuthURL" :href="loginAuthURL" target="_blank" class="auth-link">重新打开授权页面 ↗</a>
                 <button @click="cancelLogin">取消</button>
               </div>
@@ -844,6 +893,7 @@ textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-mon
 .ok-icon { background: #ecfdf5; color: var(--ok); }
 .err-icon { background: #fef2f2; color: var(--err); }
 .auth-link { color: var(--accent); font-size: 13px; text-decoration: none; }
+.callback-url { display: block; max-width: 100%; overflow-wrap: anywhere; font-size: 11px; }
 .auth-link:hover { text-decoration: underline; }
 .dialog-mask { position: fixed; inset: 0; background: rgba(15,17,21,.45); display: grid; place-items: center; z-index: 50; }
 .dialog { background: var(--card); border-radius: 18px; padding: 22px; width: 100%; max-width: 380px;

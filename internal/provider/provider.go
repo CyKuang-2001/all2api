@@ -4,6 +4,8 @@ package provider
 
 import (
 	"context"
+	"net/http"
+	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/protocol"
 )
@@ -32,10 +34,43 @@ type CredentialAcceptor interface {
 	CredentialIDs() []string
 }
 
+// CredentialExpiryProvider 返回指定账号当前凭据的到期时间。
+// 凭据永久有效时返回零时间与 true，账号不存在时返回 false。
+type CredentialExpiryProvider interface {
+	CredentialExpiry(id string) (time.Time, bool)
+}
+
+// CredentialRefresher 在需要时续期指定账号的临时凭据。
+type CredentialRefresher interface {
+	RefreshCredential(ctx context.Context, id string) error
+}
+
 // LoginRedirector 是支持跳转登录的 Provider 可选能力（WorkBuddy 扫码/手机号授权）。
 type LoginRedirector interface {
 	// LoginChatBase 返回发起登录的上游 base（如 https://copilot.tencent.com）。
 	LoginChatBase() string
+}
+
+// CodeArtsBrowserLogin 是支持 CodeArts OAuth 授权码 + PKCE 的 Provider 能力。
+// 凭据由 Provider 安全保存，接口只返回账号元数据。
+type CodeArtsBrowserLogin interface {
+	StartCodeArtsLogin() (state, authURL, callbackURL string, err error)
+	PollCodeArtsLogin(state string) (CodeArtsLoginResult, error)
+	SubmitCodeArtsCallback(state, callbackURL string) error
+}
+
+// CodeArtsCallbackHandler 暴露 OAuth 回调路由，由主 HTTP 服务接收浏览器跳转。
+type CodeArtsCallbackHandler interface {
+	CodeArtsOAuthCallback() http.Handler
+}
+
+// CodeArtsLoginResult 是一次 CodeArts 登录的非敏感状态。
+type CodeArtsLoginResult struct {
+	Status    string
+	Message   string
+	AccountID string
+	Name      string
+	ExpiresAt string
 }
 
 // CreditsFetcher 是支持查询账号积分余额的 Provider 可选能力。

@@ -1,13 +1,18 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/domain"
+	"github.com/CyKuang-2001/all2api/internal/provider"
 )
+
+const accountRefreshTimeout = 15 * time.Second
 
 // accountView 是面板账号卡片视图：从凭据 JSON 中提取展示字段（不回传凭据原文）。
 type accountView struct {
@@ -130,6 +135,23 @@ func (h *Handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 	for _, a := range h.state.Accounts {
 		uid, nickname, realm, exp, kind := credentialStatusFields(a.Credential)
 		isPerm := kind == "aksk"
+		if h.registry != nil {
+			if p, ok := h.registry.Get(a.Provider); ok {
+				if refresher, ok := p.(provider.CredentialRefresher); ok {
+					ctx, cancel := context.WithTimeout(r.Context(), accountRefreshTimeout)
+					err := refresher.RefreshCredential(ctx, a.ID)
+					cancel()
+					if err != nil {
+						log.Printf("WARN 管理面板续期账号凭据失败 provider=%s account=%s", a.Provider, a.ID)
+					}
+				}
+				if expiryProvider, ok := p.(provider.CredentialExpiryProvider); ok {
+					if liveExpiry, ok := expiryProvider.CredentialExpiry(a.ID); ok {
+						exp = liveExpiry
+					}
+				}
+			}
+		}
 		status, remain, ttl := accountStatus(exp, isPerm)
 		if !a.Enable {
 			status = "disabled"

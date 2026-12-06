@@ -77,6 +77,44 @@ func TestChatHeadersComplete(t *testing.T) {
 	}
 }
 
+func TestFetchCreditsReturnsRemainingCodeArtsPoints(t *testing.T) {
+	const body = `{"package":{"status":"normal","is_credit_package":true},"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_used":321,"package_credit_remain":679}]}`
+	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/snap-manager/v1/statistics/plugin" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "SDK-HMAC-SHA256 ") {
+			t.Errorf("statistics request is not signed")
+		}
+		fmt.Fprint(w, body)
+	})
+	defer srv.Close()
+
+	credits, ok, message := p.FetchCredits(p.CredentialIDs()[0])
+	if !ok || credits != 679 || message != "" {
+		t.Fatalf("FetchCredits = %v, %v, %q; want 679, true, empty message", credits, ok, message)
+	}
+}
+
+func TestFetchCreditsRetriesOnceAfterTransientUnauthorized(t *testing.T) {
+	const body = `{"metrics":[{"name":"usageTotalPackageCredit","package_credit_amount":1000,"package_credit_used":321,"package_credit_remain":679}]}`
+	calls := 0
+	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, body)
+	})
+	defer srv.Close()
+
+	credits, ok, message := p.FetchCredits(p.CredentialIDs()[0])
+	if calls != 2 || !ok || credits != 679 || message != "" {
+		t.Fatalf("calls=%d FetchCredits=%v, %v, %q; want 2 calls and 679 credits", calls, credits, ok, message)
+	}
+}
+
 func TestChatHeadersSTSIncludesSecurityToken(t *testing.T) {
 	var got http.Header
 	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +157,44 @@ func TestChatRequestBody(t *testing.T) {
 	}
 }
 
+func TestChatRequestBodyPreservesToolsAndToolChoice(t *testing.T) {
+	var raw []byte
+	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ = io.ReadAll(r.Body)
+		fmt.Fprint(w, sseBody)
+	})
+	defer srv.Close()
+
+	var req protocol.ChatRequest
+	request := `{"model":"ca-glm-5.3","messages":[{"role":"user","content":"读取README"}],"tools":[{"type":"function","function":{"name":"read_file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}],"tool_choice":"auto"}`
+	if err := json.Unmarshal([]byte(request), &req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Chat(context.Background(), "ca-glm-5.3", &req); err != nil {
+		t.Fatal(err)
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	var tools []struct {
+		Type     string `json:"type"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(body["tools"], &tools); err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 || tools[0].Type != "function" || tools[0].Function.Name != "read_file" {
+		t.Errorf("tools were not forwarded: %s", body["tools"])
+	}
+	if string(body["tool_choice"]) != `"auto"` {
+		t.Errorf("tool_choice=%s", body["tool_choice"])
+	}
+}
+
 func TestChatAggregatesSSE(t *testing.T) {
 	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, sseBody)
@@ -157,6 +233,21 @@ func TestChatStreamEmits(t *testing.T) {
 	}
 }
 
+func TestChatStreamRejectsCompletedResponseWithoutAssistantOutput(t *testing.T) {
+	const emptyResponse = "data: {\"id\":\"up-empty\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, emptyResponse)
+	})
+	defer srv.Close()
+
+	err := p.ChatStream(context.Background(), "ca-glm-5.3", chatReq(), func(*protocol.StreamChunk) error {
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "没有文本或工具调用") {
+		t.Fatalf("ChatStream error=%v, want empty assistant response error", err)
+	}
+}
+
 func TestChatEmptyBody4xxRetriesStream(t *testing.T) {
 	attempts := 0
 	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +268,32 @@ func TestChatEmptyBody4xxRetriesStream(t *testing.T) {
 	}
 	if len(resp.Choices) != 1 {
 		t.Fatalf("resp=%+v", resp)
+	}
+}
+
+func TestChatUnauthorizedRetryUsesNewConnection(t *testing.T) {
+	var attempts int
+	var remoteAddrs []string
+	p, srv := newTransportProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		remoteAddrs = append(remoteAddrs, r.RemoteAddr)
+		if attempts == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error_code":"APIG.0301"}`)
+			return
+		}
+		fmt.Fprint(w, sseBody)
+	})
+	defer srv.Close()
+
+	if _, err := p.Chat(context.Background(), "ca-glm-5.3", chatReq()); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts=%d want 2", attempts)
+	}
+	if remoteAddrs[0] == remoteAddrs[1] {
+		t.Fatalf("retry reused the rejected connection %q", remoteAddrs[0])
 	}
 }
 

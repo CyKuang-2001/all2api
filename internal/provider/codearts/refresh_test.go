@@ -46,6 +46,76 @@ func refreshableSession(t *testing.T) *Session {
 
 const refreshOKBody = `{"credentials":{"access_key_id":"AK-NEW","secret_access_key":"SK-NEW","security_token":"ST-NEW","expiration":"2030-01-01T00:00:00Z"},"refresh_token":"RT-NEW"}`
 
+func TestCredentialExpiryTracksRenewedSessionByStableAccountID(t *testing.T) {
+	p, srv := newTestProviderForRefresh(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, refreshOKBody)
+	})
+	defer srv.Close()
+
+	s := refreshableSession(t)
+	s.AccountLabel = "CodeArts HSAAA6M"
+	s.SourcePath = filepath.Join(t.TempDir(), "login-d446cd53.json")
+	p.creds = []*Session{s}
+	accountID := p.CredentialIDs()[0]
+
+	if _, err := p.ensureFresh(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+
+	expiresAt, ok := p.CredentialExpiry(accountID)
+	if !ok {
+		t.Fatalf("CredentialExpiry(%q) did not find the renewed account", accountID)
+	}
+	want := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !expiresAt.Equal(want) {
+		t.Fatalf("expiry=%s want %s", expiresAt, want)
+	}
+	if got := p.CredentialIDs()[0]; got != accountID {
+		t.Fatalf("account ID changed after key rotation: got %q want %q", got, accountID)
+	}
+}
+
+func TestRefreshCredentialRenewsExpiredSessionByStableAccountID(t *testing.T) {
+	p, srv := newTestProviderForRefresh(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, refreshOKBody)
+	})
+	defer srv.Close()
+
+	s := refreshableSession(t)
+	s.AccountLabel = "CodeArts HSAAA6M"
+	s.SourcePath = filepath.Join(t.TempDir(), "login-d446cd53.json")
+	p.creds = []*Session{s}
+	accountID := p.CredentialIDs()[0]
+
+	if err := p.RefreshCredential(context.Background(), accountID); err != nil {
+		t.Fatal(err)
+	}
+
+	expiresAt, ok := p.CredentialExpiry(accountID)
+	want := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !ok || !expiresAt.Equal(want) {
+		t.Fatalf("expiry=%s ok=%v want %s", expiresAt, ok, want)
+	}
+	if got := p.CredentialIDs()[0]; got != accountID {
+		t.Fatalf("account ID changed after renewal: got %q want %q", got, accountID)
+	}
+}
+
+func TestCredentialExpiryPermanentAndUnknownAccounts(t *testing.T) {
+	p := &Provider{creds: []*Session{{
+		AccountLabel: "Permanent", AccessKey: "AK-PERM", SecretKey: "SK-PERM",
+		CredentialKind: CredentialKindAKSK,
+	}}}
+
+	expiry, ok := p.CredentialExpiry(p.CredentialIDs()[0])
+	if !ok || !expiry.IsZero() {
+		t.Fatalf("permanent credential expiry=%s ok=%v, want zero and found", expiry, ok)
+	}
+	if _, ok := p.CredentialExpiry("missing-account"); ok {
+		t.Fatal("unknown account unexpectedly matched")
+	}
+}
+
 func TestRefreshSuccess(t *testing.T) {
 	var gotCT, gotDPoP, gotForm string
 	p, srv := newTestProviderForRefresh(t, func(w http.ResponseWriter, r *http.Request) {

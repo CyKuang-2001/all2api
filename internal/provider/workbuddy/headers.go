@@ -15,7 +15,7 @@ import (
 // stableID 按 uid + 用途派生 36 hex 稳定标识，跨重启恒定。
 // 这是协议事实的实现，不使用参考项目函数名或代码。
 func stableID(uid, purpose string) string {
-	sum := sha256.Sum256([]byte("all2api:workbuddy:" + purpose + ":" + uid))
+	sum := sha256.Sum256([]byte("wb2a:" + purpose + ":" + uid))
 	return hex.EncodeToString(sum[:18])
 }
 
