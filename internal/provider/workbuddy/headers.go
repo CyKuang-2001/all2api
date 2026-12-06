@@ -172,10 +172,11 @@ var randRead = rand.Read
 // prepareBody 把对外 ChatRequest 改写为上游请求体。
 // 协议事实：上游强制 stream:true；max_completion_tokens 翻译为 max_tokens；
 // 缺 stream_options 时补 include_usage；tool_choice 对象归一为字符串。
+// 出站前对 messages 做审核指纹规避（sanitize.go，对齐 workbuddy2api 同名机制）。
 func prepareBody(req *protocol.ChatRequest) ([]byte, error) {
 	obj := map[string]any{
 		"model":    req.Model,
-		"messages": req.Messages,
+		"messages": sanitizeMessagesWire(req.Messages),
 		"stream":   true,
 	}
 	if _, ok := obj["stream_options"]; !ok {

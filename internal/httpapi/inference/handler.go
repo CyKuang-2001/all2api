@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/domain"
 	"github.com/CyKuang-2001/all2api/internal/protocol"
@@ -96,7 +99,14 @@ func (h *Handler) resolve(name string) (domain.ModelEntry, bool) {
 }
 
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
+	// 诊断（临时）：落盘入站 body 供 11-128 风控差异分析。定位后移除。
 	raw, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if os.Getenv("ALL2API_DIAG_BODY") == "1" && len(raw) > 0 {
+		name := fmt.Sprintf("diag-body-%d.json", time.Now().UnixMilli())
+		if err := os.WriteFile("/app/data/"+name, raw, 0o600); err != nil {
+			log.Printf("WARN 诊断落盘失败: %v", err)
+		}
+	}
 	var req protocol.ChatRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		protocol.WriteError(w, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("请求体解析失败: %v", err))

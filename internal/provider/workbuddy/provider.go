@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -213,9 +214,20 @@ func (p *Provider) doRequest(ctx context.Context, req *protocol.ChatRequest, mod
 	if err := p.applyHeaders(httpReq, c, ""); err != nil {
 		return nil, c, nil, err
 	}
+	// 诊断（临时，ALL2API_DIAG_BODY=1 时启用）：上游 4xx 时记录完整出站头组。
+	if os.Getenv("ALL2API_DIAG_BODY") == "1" {
+		log.Printf("DIAG outbound headers: %s", httpReq.Header)
+		log.Printf("DIAG outbound body head: %.300s", string(body))
+	}
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, c, nil, fmt.Errorf("上游请求失败: %w", err)
+	}
+	// 诊断（临时，ALL2API_DIAG_BODY=1 时启用）：上游 4xx 时落盘完整出站 body 供 diff。
+	if os.Getenv("ALL2API_DIAG_BODY") == "1" && resp.StatusCode >= 400 {
+		name := fmt.Sprintf("/app/data/diag-out-%d.json", time.Now().UnixMilli())
+		_ = os.WriteFile(name, body, 0o600)
+		log.Printf("DIAG outbound 4xx body saved: %s", name)
 	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
