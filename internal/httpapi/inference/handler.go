@@ -44,27 +44,44 @@ func (h *Handler) Routes() (http.Handler, error) {
 
 func (h *Handler) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if len(h.keys) == 0 {
+		// keys = 面板密钥（state，实时读取）∪ 配置文件密钥。面板动态添加的 key 立即生效。
+		// 两处都没有配置任何 key → 放行（向后兼容：未启用鉴权的部署）。
+		all := h.allKeys()
+		if len(all) == 0 {
 			next(w, r)
 			return
 		}
-		authz := r.Header.Get("Authorization")
-		provided := strings.TrimPrefix(authz, "Bearer ")
-		if !strings.HasPrefix(authz, "Bearer ") ||
-			!h.matchKey(provided) {
+		provided := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			protocol.WriteError(w, http.StatusUnauthorized, "invalid_request_error", "invalid api key")
 			return
 		}
-		if h.usageRecorder != nil {
-			h.usageRecorder(provided)
+		if h.matchKey(provided) {
+			if h.usageRecorder != nil {
+				h.usageRecorder(provided)
+			}
+			next(w, r)
+			return
 		}
-		next(w, r)
+		protocol.WriteError(w, http.StatusUnauthorized, "invalid_request_error", "invalid api key")
 	}
+}
+
+// allKeys 返回当前全部有效 key：state.APIKeys（面板）+ config APIKeys。
+func (h *Handler) allKeys() []string {
+	out := make([]string, 0, len(h.keys)+len(h.state.APIKeys))
+	out = append(out, h.keys...)
+	for _, k := range h.state.APIKeys {
+		if k.Enable && k.Key != "" {
+			out = append(out, k.Key)
+		}
+	}
+	return out
 }
 
 func (h *Handler) matchKey(provided string) bool {
 	matched := false
-	for _, k := range h.keys {
+	for _, k := range h.allKeys() {
 		if k != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(k)) == 1 {
 			matched = true
 		}
