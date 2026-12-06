@@ -333,6 +333,8 @@ function fmtCredits(v: number | null | undefined) {
 
 // 接入信息：Base URL 以浏览器地址推断（同源部署）。
 const apiBase = `${window.location.origin}/v1`
+// 第一个启用的密钥（接入信息栏展示用）。
+const firstKey = computed<APIKey | null>(() => keys.value.find(k => k.enable) ?? null)
 
 function copyText(label: string, text: string) {
   navigator.clipboard.writeText(text).then(() => {
@@ -436,6 +438,13 @@ onMounted(() => {
             <span class="info-label">Base URL</span>
             <code>{{ apiBase }}</code>
             <button class="mini" @click="copyText('Base URL', apiBase)">复制</button>
+          </div>
+          <div class="info-line" v-if="firstKey">
+            <span class="info-label">API Key</span>
+            <code v-if="showKey[firstKey.id]">{{ firstKey.key }}</code>
+            <code v-else>{{ maskKey(firstKey.key) }}</code>
+            <button class="mini" @click="showKey[firstKey.id] = !showKey[firstKey.id]">{{ showKey[firstKey.id] ? '隐藏' : '显示' }}</button>
+            <button class="mini" @click="copyText('API Key', firstKey.key)">复制</button>
           </div>
         </div>
 
