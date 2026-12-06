@@ -216,3 +216,22 @@ func requestExtra(req *protocol.ChatRequest, key string) (any, bool) {
 	}
 	return nil, false
 }
+
+// injectPromptCacheKey 注入上游 prompt_cache_key（对齐 workbuddy2api InjectPromptCacheKey，P0）。
+// 官方客户端每个请求都带该字段；缺失是"非官方渠道"的显著特征之一。
+// key = "wb2a-<uid前8>-<sha256(uid|conversationID)[:16]hex>"。
+func injectPromptCacheKey(obj map[string]any, uid, conversationID string) {
+	if existing, ok := obj["prompt_cache_key"].(string); ok && existing != "" {
+		return
+	}
+	uid8 := uid
+	if len(uid8) > 8 {
+		uid8 = uid8[:8]
+	}
+	if uid8 == "" {
+		uid8 = "-"
+	}
+	sum := sha256.Sum256([]byte(uid + "|" + conversationID))
+	convHex := hex.EncodeToString(sum[:16])
+	obj["prompt_cache_key"] = "wb2a-" + uid8 + "-" + convHex
+}

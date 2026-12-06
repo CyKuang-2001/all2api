@@ -196,6 +196,9 @@ func (p *Provider) doRequest(ctx context.Context, req *protocol.ChatRequest, mod
 		return nil, c, nil, fmt.Errorf("解析请求体失败: %w", err)
 	}
 	upstreamBody["model"] = actual
+	// prompt_cache_key 注入（对齐参考 prepareBody 最后一步）：官方客户端每请求必带，
+	// 缺失是"非官方渠道"特征之一。
+	injectPromptCacheKey(upstreamBody, c.UID, "")
 	body, err = json.Marshal(upstreamBody)
 	if err != nil {
 		return nil, c, nil, fmt.Errorf("重新序列化请求体失败: %w", err)
@@ -222,6 +225,10 @@ func (p *Provider) doRequest(ctx context.Context, req *protocol.ChatRequest, mod
 		name := fmt.Sprintf("/app/data/diag-out-%d.json", time.Now().UnixMilli())
 		_ = os.WriteFile(name, body, 0o600)
 		log.Printf("DIAG outbound 4xx body saved: %s", name)
+	}
+	// 诊断（临时，ALL2API_DIAG_BODY=1 时启用）：出站协议版本（验证 h2 禁用是否生效）。
+	if os.Getenv("ALL2API_DIAG_BODY") == "1" {
+		log.Printf("DIAG resp proto=%s status=%d", resp.Proto, resp.StatusCode)
 	}
 	if resp.StatusCode >= 400 {
 		// 被上游拦截（WAF 绑定连接标记）的连接立即清出空闲池，
