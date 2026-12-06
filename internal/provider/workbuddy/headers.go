@@ -125,11 +125,15 @@ func (p *Provider) applyHeaders(req *http.Request, c *Credential, conversationID
 	if deviceToken != "" {
 		h.Set("X-Device-Token", deviceToken)
 	}
-	// 用量归属头
-	h.Set("X-Product", "WorkBuddy")
-	h.Set("X-IDE-Name", "WorkBuddy")
-	h.Set("X-IDE-Type", "desktop")
+	// 用量归属头：对齐官方桌面端 banner 白名单头组（参考 workbuddy2api injectAttribution）——
+	// X-IDE-Name/Type/Product 同值，X-IDE-Version 必须与 UA 客户端版本段一致
+	// （缺版本号会被上游按"未批准渠道"风控，11-128）。
+	name := "WorkBuddy"
 	h.Set("X-Agent-Purpose", "conversation")
+	h.Set("X-IDE-Name", name)
+	h.Set("X-IDE-Type", name)
+	h.Set("X-IDE-Version", p.clientVersion())
+	h.Set("X-Product", name)
 	// 会话头族
 	convReqID, err := newID()
 	if err != nil {
@@ -147,7 +151,19 @@ func (p *Provider) applyHeaders(req *http.Request, c *Credential, conversationID
 	h.Set("X-Conversation-Message-ID", msgID)
 	h.Set("X-Request-ID", msgID)
 	h.Set("X-Trace-ID", convReqID)
+	// B3 链路藏头（对齐参考 injectConversationHeaders）。
+	h.Set("X-B3-TraceId", convReqID)
+	h.Set("X-B3-SpanId", msgID[:16])
+	h.Set("X-B3-Sampled", "1")
 	return nil
+}
+
+// clientVersion 返回归属头/UA 用的客户端版本（配置覆盖，默认 5.5.4）。
+func (p *Provider) clientVersion() string {
+	if p.cfg.ClientVersion != "" {
+		return p.cfg.ClientVersion
+	}
+	return defaultClientVersion
 }
 
 // randRead 是 rand.Read 的包装，便于测试替换。
