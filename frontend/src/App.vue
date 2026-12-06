@@ -394,7 +394,7 @@ onMounted(() => {
         </div>
       </div>
       <nav>
-        <button :class="{ active: page === 'keys' }" @click="routeTo('keys')">API 密钥</button>
+        <button :class="{ active: page === 'keys' }" @click="routeTo('keys')">API Key</button>
         <button :class="{ active: page === 'accounts' }" @click="routeTo('accounts')">账号</button>
         <button :class="{ active: page === 'models' }" @click="routeTo('models')">模型</button>
       </nav>
@@ -405,7 +405,7 @@ onMounted(() => {
 
     <main class="main">
       <header class="topbar">
-        <h2>{{ page === 'keys' ? 'API 密钥' : page === 'models' ? '模型' : '上游账号' }}</h2>
+        <h2>{{ page === 'keys' ? 'API Key' : page === 'models' ? '模型' : '上游账号' }}</h2>
         <span class="badge-group">
           <span class="badge">{{ accountCount }} 个账号</span>
           <span class="badge">{{ keyCount }} 个密钥</span>
@@ -424,27 +424,6 @@ onMounted(() => {
           <div class="toolbar">
             <button class="tool" @click="load(); loadAccounts()">↻ 刷新</button>
             <button class="tool primary" @click="addDialogOpen = !addDialogOpen">＋ 添加账号</button>
-          </div>
-        </div>
-
-        <!-- 接入信息栏：调用方 Base URL 与接口路径 -->
-        <div class="info-bar">
-          <div class="info-line">
-            <span class="info-label">Chat 接口</span>
-            <code>/chat/completions</code>
-            <button class="mini" @click="copyText('Chat 接口', '/chat/completions')">复制</button>
-          </div>
-          <div class="info-line">
-            <span class="info-label">Base URL</span>
-            <code>{{ apiBase }}</code>
-            <button class="mini" @click="copyText('Base URL', apiBase)">复制</button>
-          </div>
-          <div class="info-line" v-if="firstKey">
-            <span class="info-label">API Key</span>
-            <code v-if="showKey[firstKey.id]">{{ firstKey.key }}</code>
-            <code v-else>{{ maskKey(firstKey.key) }}</code>
-            <button class="mini" @click="showKey[firstKey.id] = !showKey[firstKey.id]">{{ showKey[firstKey.id] ? '隐藏' : '显示' }}</button>
-            <button class="mini" @click="copyText('API Key', firstKey.key)">复制</button>
           </div>
         </div>
 
@@ -566,11 +545,26 @@ onMounted(() => {
       <section v-if="page === 'keys'">
         <div class="page-head">
           <div>
-            <h2 class="page-title">API 密钥</h2>
+            <h2 class="page-title">API Key</h2>
             <p class="page-sub">推理接口调用时使用 Authorization: Bearer &lt;key&gt;</p>
           </div>
-          <button class="tool primary" @click="addKeyDialog = true">＋ 添加密钥</button>
+          <button class="tool primary" @click="addKeyDialog = true">＋ API Key</button>
         </div>
+
+        <!-- 接入信息栏：调用方 Base URL 与接口路径 -->
+        <div class="info-bar">
+          <div class="info-line">
+            <span class="info-label">Chat 接口</span>
+            <code>/chat/completions</code>
+            <button class="mini" @click="copyText('Chat 接口', '/chat/completions')">复制</button>
+          </div>
+          <div class="info-line">
+            <span class="info-label">Base URL</span>
+            <code>{{ apiBase }}</code>
+            <button class="mini" @click="copyText('Base URL', apiBase)">复制</button>
+          </div>
+        </div>
+
         <div class="card table-card">
           <table>
             <thead><tr><th>名称</th><th>密钥</th><th>状态</th><th>调用次数</th><th>最近调用</th><th class="ta-r">操作</th></tr></thead>
@@ -585,7 +579,7 @@ onMounted(() => {
                 <td><span class="muted small">{{ k.last_used_at ? fmtTime(k.last_used_at) : '从未使用' }}</span></td>
                 <td class="ta-r"><button class="danger" @click="deleteKey(k.key)">删除</button></td>
               </tr>
-              <tr v-if="keys.length === 0"><td colspan="6" class="empty">暂无密钥（推理接口当前对所有调用方开放）</td></tr>
+              <tr v-if="keys.length === 0"><td colspan="6" class="empty">暂无 API Key（推理接口当前对所有调用方开放）</td></tr>
             </tbody>
           </table>
         </div>
@@ -593,7 +587,7 @@ onMounted(() => {
         <!-- 添加密钥弹窗：只需命名，密钥值自动生成 -->
         <div v-if="addKeyDialog" class="dialog-mask" @click.self="addKeyDialog = false">
           <div class="dialog">
-            <h3>添加 API 密钥</h3>
+            <h3>添加 API Key</h3>
             <p class="muted small">填写名称，密钥值自动生成（sk- 开头）</p>
             <input v-model="newKeyName" placeholder="名称，如 my-client" @keyup.enter="addKey" />
             <div class="add-actions">
