@@ -33,6 +33,36 @@ type State struct {
 	APIKeys       []APIKey          `json:"api_keys"`
 	Models        []ModelEntry      `json:"models"`
 	Accounts      []ProviderAccount `json:"accounts"`
+	// RequestLogs 调用日志（环形，最新在前，上限 requestLogCap）。
+	RequestLogs []RequestLog `json:"request_logs"`
+}
+
+// requestLogCap 是调用日志环形上限（JSON state 存储，防无限膨胀）。
+const requestLogCap = 500
+
+// RequestLog 是一次推理调用的日志（对齐参考项目 request_logs 核心字段）。
+type RequestLog struct {
+	TS               int64  `json:"ts"` // Unix 秒
+	KeyID            string `json:"key_id,omitempty"`
+	KeyName          string `json:"key_name,omitempty"`
+	IP               string `json:"ip,omitempty"`
+	Model            string `json:"model"`                  // 请求公开名
+	MappedModel      string `json:"mapped_model,omitempty"` // 实际上游模型
+	Status           int    `json:"status"`                 // HTTP 状态码（200/4xx/5xx）
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	LatencyMs        int64  `json:"latency_ms"`
+	FirstTokenMs     int64  `json:"first_token_ms,omitempty"` // 首字延迟；0=未采集
+	Stream           bool   `json:"stream"`
+	Error            string `json:"error,omitempty"`
+}
+
+// AddRequestLog 追加一条日志（最新在前），超限截断。
+func (s *State) AddRequestLog(log RequestLog) {
+	s.RequestLogs = append([]RequestLog{log}, s.RequestLogs...)
+	if len(s.RequestLogs) > requestLogCap {
+		s.RequestLogs = s.RequestLogs[:requestLogCap]
+	}
 }
 
 // NewState 创建默认状态：内置一个 echo 模型。
@@ -43,6 +73,7 @@ func NewState() *State {
 		Models: []ModelEntry{
 			{Name: "echo", Provider: "echo", Actual: "echo", Enable: true},
 		},
-		Accounts: []ProviderAccount{},
+		Accounts:    []ProviderAccount{},
+		RequestLogs: []RequestLog{},
 	}
 }

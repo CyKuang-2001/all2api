@@ -109,6 +109,21 @@ func streamFrames(r io.Reader, emit func(*protocol.StreamChunk) error) (usedID, 
 					}
 				}
 			}
+			// Upstream include_usage frame: choices empty but usage present; forward for aggregation.
+			if ev.Usage != nil {
+				uchunk := &protocol.StreamChunk{
+					ID:      ev.ID,
+					Object:  "chat.completion.chunk",
+					Created: ev.Created,
+					Model:   ev.Model,
+					Usage:   ev.Usage,
+				}
+				if emit != nil {
+					if err := emit(uchunk); err != nil {
+						return usedID, usedModel, usedCreated, frames, err
+					}
+				}
+			}
 		}
 		if readErr == io.EOF {
 			break

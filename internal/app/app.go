@@ -133,6 +133,7 @@ func hasModel(st *domain.State, name string) bool {
 // Run 启动 HTTP 服务，直到 ctx 取消或服务器错误退出。
 func (a *Application) Run(ctx context.Context) error {
 	inf := inference.New(a.State, a.Config.APIKeys, a.Registry)
+	inf.SetStore(a.Store)
 	// 用量记录：按 Bearer key 计数（面板展示），带锁防并发。
 	var usageMu sync.Mutex
 	inf.SetUsageRecorder(func(apiKey string) {

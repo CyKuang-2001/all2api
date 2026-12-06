@@ -94,6 +94,8 @@ func (h *Handler) Routes() (http.Handler, error) {
 	mux.HandleFunc("GET /api/admin/accounts", h.guard(h.listAccounts))
 	mux.HandleFunc("POST /api/admin/models/refresh", h.guard(h.refreshModels))
 	mux.HandleFunc("GET /api/admin/accounts/{id}/credits", h.guard(h.accountCredits))
+	mux.HandleFunc("GET /api/admin/logs", h.guard(h.logsHandler))
+	mux.HandleFunc("GET /api/admin/usage/summary", h.guard(h.usageSummaryHandler))
 	mux.HandleFunc("POST /api/admin/accounts/login/start", h.guard(h.loginStartHandler))
 	mux.HandleFunc("GET /api/admin/accounts/login/poll", h.guard(h.loginPollHandler))
 	return mux, nil

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, computed } from 'vue'
-import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount, type AccountView } from './api'
+import { api, type AdminState, type APIKey, type ModelEntry, type ProviderAccount, type AccountView, type UsageSummary, type RequestLog } from './api'
 import { afterLogin, currentRoute, navigate, requireAuthRoute, type Route } from './router'
 
 const loggedIn = ref(false)
@@ -346,6 +346,32 @@ function copyText(label: string, text: string) {
   })
 }
 const copyTip = ref('')
+// 用量与日志
+const usage = ref<UsageSummary | null>(null)
+const logItems = ref<RequestLog[]>([])
+const logTotal = ref(0)
+const logPage = ref(1)
+const logStatus = ref<'all' | 'ok' | 'error'>('all')
+const logModel = ref('')
+
+async function loadUsage() {
+  try { usage.value = await api.usageSummary() } catch { /* 忽略 */ }
+}
+
+async function loadLogs() {
+  try {
+    const res = await api.logs({ page: logPage.value, size: 20, status: logStatus.value === 'all' ? undefined : logStatus.value, model: logModel.value || undefined, days: 7 })
+    logItems.value = res.items
+    logTotal.value = res.total
+  } catch { /* 忽略 */ }
+}
+
+function fmtTokens(n: number) {
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + 'B'
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M'
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K'
+  return String(n)
+}
 
 function maskKey(key: string) {
   if (key.length <= 10) return key
@@ -394,9 +420,11 @@ onMounted(() => {
         </div>
       </div>
       <nav>
+        <button :class="{ active: page === 'usage' }" @click="routeTo('usage')">用量</button>
         <button :class="{ active: page === 'keys' }" @click="routeTo('keys')">API Key</button>
         <button :class="{ active: page === 'accounts' }" @click="routeTo('accounts')">账号</button>
         <button :class="{ active: page === 'models' }" @click="routeTo('models')">模型</button>
+        <button :class="{ active: page === 'logs' }" @click="routeTo('logs')">日志</button>
       </nav>
       <div class="sidebar-foot">
         <button class="link" @click="logout">退出登录</button>
@@ -405,7 +433,7 @@ onMounted(() => {
 
     <main class="main">
       <header class="topbar">
-        <h2>{{ page === 'keys' ? 'API Key' : page === 'models' ? '模型' : '上游账号' }}</h2>
+        <h2>{{ page === 'keys' ? 'API Key' : page === 'models' ? '模型' : page === 'usage' ? '用量仪表盘' : page === 'logs' ? '请求日志' : '上游账号' }}</h2>
         <span class="badge-group">
           <span class="badge">{{ accountCount }} 个账号</span>
           <span class="badge">{{ keyCount }} 个密钥</span>
@@ -414,6 +442,76 @@ onMounted(() => {
       </header>
 
       <p v-if="error" class="err banner">{{ error }}</p>
+
+      <!-- 用量仪表盘（参考 workbuddy-manager dashboard：统计卡 + 趋势 + top 模型） -->
+      <section v-if="page === 'usage'">
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">仪表盘</h2>
+            <p class="page-sub">网关调用量、Token 用量与失败总览</p>
+          </div>
+          <button class="tool" @click="loadUsage">↻ 刷新</button>
+        </div>
+        <div v-if="usage" class="stat-grid">
+          <div class="stat-card"><div class="stat-label">今日请求</div><div class="stat-num">{{ usage.today_requests }}</div><div class="stat-sub">{{ usage.today_failed }} 次失败</div></div>
+          <div class="stat-card"><div class="stat-label">今日 Token</div><div class="stat-num">{{ fmtTokens(usage.today_tokens) }}</div><div class="stat-sub">&nbsp;</div></div>
+          <div class="stat-card"><div class="stat-label">近 7 天请求</div><div class="stat-num">{{ usage.week_requests }}</div><div class="stat-sub">{{ fmtTokens(usage.week_tokens) }} tokens</div></div>
+          <div class="stat-card"><div class="stat-label">累计请求</div><div class="stat-num">{{ usage.total_requests }}</div><div class="stat-sub">{{ fmtTokens(usage.total_tokens) }} tokens</div></div>
+          <div class="stat-card"><div class="stat-label">活跃密钥</div><div class="stat-num">{{ usage.active_keys }}</div><div class="stat-sub">Top: {{ usage.top_model || '—' }}</div></div>
+        </div>
+        <div v-if="usage" class="card trend-card">
+          <h3>近 14 天调用趋势</h3>
+          <div class="trend">
+            <div v-for="d in usage.trend" :key="d.day" class="trend-col" :title="d.day + '：' + d.requests + ' 次 / ' + fmtTokens(d.tokens) + ' tokens'">
+              <div class="trend-bar" :style="{ height: Math.max(2, Math.min(100, d.tokens / Math.max(1, Math.max(...usage.trend.map(x => x.tokens))) * 100)) + 'px' }"></div>
+              <div class="trend-day">{{ d.day.slice(5) }}</div>
+            </div>
+          </div>
+        </div>
+        <div v-if="!usage" class="card"><p class="empty">加载中…</p></div>
+      </section>
+
+      <!-- 调用日志（参考 workbuddy-manager logs：筛选 + 表格 + 分页） -->
+      <section v-if="page === 'logs'">
+        <div class="page-head">
+          <div>
+            <h2 class="page-title">请求日志</h2>
+            <p class="page-sub">网关每一次调用记录（含状态、延迟与 Token 计量）</p>
+          </div>
+          <button class="tool" @click="loadLogs">↻ 刷新</button>
+        </div>
+        <div class="filter-bar">
+          <input v-model="logModel" class="search" placeholder="按模型名过滤" @keyup.enter="logPage = 1; loadLogs()" />
+          <div class="filter-group">
+            <button v-for="(label, key) in { all: '全部', ok: '成功', error: '失败' }" :key="key"
+                    class="chip" :class="{ active: logStatus === key }"
+                    @click="logStatus = key as any; logPage = 1; loadLogs()">{{ label }}</button>
+          </div>
+        </div>
+        <div class="card table-card">
+          <table>
+            <thead><tr><th>时间</th><th>密钥</th><th>IP</th><th>模型</th><th>状态</th><th>Token</th><th>总耗时</th><th class="ta-r">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="l in logItems" :key="l.ts + l.model">
+                <td class="small">{{ fmtTime(new Date(l.ts * 1000).toISOString()) }}</td>
+                <td>{{ l.key_name || '—' }}</td>
+                <td><code class="muted small">{{ l.ip || '—' }}</code></td>
+                <td><code>{{ l.model }}</code></td>
+                <td><span class="pill" :class="l.status >= 200 && l.status < 300 ? 'on' : 'off'">{{ l.status }}</span></td>
+                <td><span class="usage-num">{{ fmtTokens(l.prompt_tokens + l.completion_tokens) }}</span></td>
+                <td class="small">{{ (l.latency_ms / 1000).toFixed(2) }}s</td>
+                <td class="ta-r"><span class="muted small" :title="l.error">{{ l.error ? '✗ ' + l.error.slice(0, 24) : '—' }}</span></td>
+              </tr>
+              <tr v-if="logItems.length === 0"><td colspan="8" class="empty">暂无日志（发起一次推理调用后出现）</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="logTotal > 20" class="pager">
+          <button class="mini" :disabled="logPage <= 1" @click="logPage--; loadLogs()">上一页</button>
+          <span class="small muted">第 {{ logPage }} 页 / 共 {{ Math.ceil(logTotal / 20) }} 页（{{ logTotal }} 条）</span>
+          <button class="mini" :disabled="logPage >= Math.ceil(logTotal / 20)" @click="logPage++; loadLogs()">下一页</button>
+        </div>
+      </section>
 
       <section v-if="page === 'accounts'">
         <div class="page-head">
@@ -812,4 +910,15 @@ button.primary:hover { background: var(--primary); opacity: .88; }
 .provider-card { margin-bottom: 14px; }
 .provider-head { display: flex; gap: 10px; align-items: center; padding: 4px 0 12px; }
 .on-badge { background: #ecfdf5; color: var(--ok); border-color: #a7f3d0; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.stat-card { background: var(--muted); border-radius: 18px; padding: 16px 18px; }
+.stat-label { font-size: 12px; color: var(--fg2); }
+.stat-num { font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.stat-sub { font-size: 11.5px; color: var(--fg2); margin-top: 2px; }
+.trend-card { margin-bottom: 14px; }
+.trend { display: flex; gap: 6px; align-items: flex-end; height: 140px; padding: 10px 4px 0; }
+.trend-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+.trend-bar { width: 100%; max-width: 42px; background: var(--primary); border-radius: 6px 6px 0 0; min-height: 2px; }
+.trend-day { font-size: 10px; color: var(--fg2); margin-top: 6px; }
+.pager { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
 </style>

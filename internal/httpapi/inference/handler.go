@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/domain"
 	"github.com/CyKuang-2001/all2api/internal/protocol"
 	"github.com/CyKuang-2001/all2api/internal/provider"
+	"github.com/CyKuang-2001/all2api/internal/storage"
 )
 
 // Handler 持有推理接口依赖。
@@ -22,6 +24,8 @@ type Handler struct {
 	state    *domain.State
 	keys     []string
 	registry *provider.Registry
+	store    storage.Store
+	muLog    sync.Mutex
 	// usageRecorder 可选：记录每次调用的 key 用量（面板展示）。
 	usageRecorder func(apiKey string)
 }
@@ -30,6 +34,9 @@ type Handler struct {
 func New(state *domain.State, keys []string, registry *provider.Registry) *Handler {
 	return &Handler{state: state, keys: keys, registry: registry}
 }
+
+// SetStore 注入持久化存储（调用日志落盘用）。
+func (h *Handler) SetStore(s storage.Store) { h.store = s }
 
 // SetUsageRecorder 注入用量记录回调（app 装配时接 storage）。
 func (h *Handler) SetUsageRecorder(fn func(apiKey string)) { h.usageRecorder = fn }
@@ -147,19 +154,68 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		protocol.WriteError(w, http.StatusBadGateway, "server_error", "provider 未注册: "+entry.Provider)
 		return
 	}
+	start := time.Now()
+	keyID, keyName := h.resolveKey(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	ip := clientIP(r)
 	if req.Stream {
-		h.stream(w, r, p, entry.Actual, &req)
+		h.stream(w, r, p, entry.Actual, &req, start, keyID, keyName, ip)
 		return
 	}
 	resp, err := p.Chat(r.Context(), entry.Actual, &req)
+	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		h.logRequest(keyID, keyName, ip, req.Model, entry.Actual, http.StatusBadGateway, 0, 0, latency, 0, false, err.Error())
 		protocol.WriteError(w, http.StatusBadGateway, "server_error", err.Error())
 		return
 	}
+	pt, ct := 0, 0
+	if resp.Usage != nil {
+		pt, ct = resp.Usage.PromptTokens, resp.Usage.CompletionTokens
+	}
+	h.logRequest(keyID, keyName, ip, req.Model, entry.Actual, http.StatusOK, pt, ct, latency, 0, false, "")
 	protocol.WriteChatResponse(w, resp)
 }
 
-func (h *Handler) stream(w http.ResponseWriter, r *http.Request, p provider.Provider, model string, req *protocol.ChatRequest) {
+// resolveKey 返回 Bearer key 对应的 (id, name)；未匹配返回空。
+func (h *Handler) resolveKey(provided string) (string, string) {
+	for _, k := range h.state.APIKeys {
+		if k.Key == provided {
+			return k.ID, k.Name
+		}
+	}
+	return "", ""
+}
+
+// clientIP 提取调用方 IP（X-Forwarded-For 优先，其次 RemoteAddr）。
+func clientIP(r *http.Request) string {
+	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
+		return strings.TrimSpace(strings.Split(xf, ",")[0])
+	}
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		return host[:i]
+	}
+	return host
+}
+
+// logRequest 写一条调用日志并持久化（失败仅告警，不影响主流程）。
+func (h *Handler) logRequest(keyID, keyName, ip, model, mapped string, status int, pt, ct int, latency, firstToken int64, stream bool, errMsg string) {
+	h.muLog.Lock()
+	h.state.AddRequestLog(domain.RequestLog{
+		TS: time.Now().Unix(), KeyID: keyID, KeyName: keyName, IP: ip,
+		Model: model, MappedModel: mapped, Status: status,
+		PromptTokens: pt, CompletionTokens: ct,
+		LatencyMs: latency, FirstTokenMs: firstToken, Stream: stream, Error: errMsg,
+	})
+	h.muLog.Unlock()
+	if h.store != nil {
+		if err := h.store.Save(h.state); err != nil {
+			log.Printf("WARN 保存调用日志失败: %v", err)
+		}
+	}
+}
+
+func (h *Handler) stream(w http.ResponseWriter, r *http.Request, p provider.Provider, model string, req *protocol.ChatRequest, start time.Time, keyID, keyName, ip string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		protocol.WriteError(w, http.StatusInternalServerError, "server_error", "当前响应不支持流式输出")
@@ -170,10 +226,21 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, p provider.Prov
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	var pt, ct int
+	var firstToken int64
 	err := p.ChatStream(r.Context(), model, req, func(chunk *protocol.StreamChunk) error {
+		if firstToken == 0 && len(chunk.Choices) > 0 && len(chunk.Choices[0].Delta.Content) > 2 {
+			firstToken = time.Since(start).Milliseconds()
+		}
+		if chunk.Usage != nil {
+			pt, ct = chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens
+			return nil // usage 帧不写出站，仅采集
+		}
 		return protocol.WriteStreamChunk(w, flusher, chunk)
 	})
+	latency := time.Since(start).Milliseconds()
 	if err != nil {
+		h.logRequest(keyID, keyName, ip, req.Model, model, http.StatusBadGateway, pt, ct, latency, firstToken, true, err.Error())
 		// OpenAI 兼容错误事件：payload 必须经 json.Marshal 转义——
 		// 上游错误文本常含引号/JSON 片段，字符串拼接会产生非法 JSON（客户端报 malformed SSE）。
 		payload, _ := json.Marshal(map[string]any{
@@ -186,5 +253,6 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request, p provider.Prov
 		flusher.Flush()
 		return
 	}
+	h.logRequest(keyID, keyName, ip, req.Model, model, http.StatusOK, pt, ct, latency, firstToken, true, "")
 	protocol.WriteStreamDone(w, flusher)
 }

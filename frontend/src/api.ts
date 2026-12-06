@@ -96,7 +96,49 @@ export const api = {
   refreshModels: () =>
     request<{ refreshed: { provider: string; models: string[] }[] }>('POST', '/api/admin/models/refresh'),
   accountCredits: (id: string) =>
-    request<{ id: string; credits: number | null; ok: boolean; message: string }>('GET', `/api/admin/accounts/${encodeURIComponent(id)}/credits`)
+    request<{ id: string; credits: number | null; ok: boolean; message: string }>('GET', `/api/admin/accounts/${encodeURIComponent(id)}/credits`),
+  usageSummary: () =>
+    request<UsageSummary>('GET', '/api/admin/usage/summary'),
+  logs: (params: { page?: number; size?: number; status?: string; model?: string; days?: number }) => {
+    const qs = new URLSearchParams()
+    if (params.page) qs.set('page', String(params.page))
+    if (params.size) qs.set('size', String(params.size))
+    if (params.status) qs.set('status', params.status)
+    if (params.model) qs.set('model', params.model)
+    if (params.days) qs.set('days', String(params.days))
+    return request<{ total: number; items: RequestLog[] }>('GET', `/api/admin/logs?${qs.toString()}`)
+  }
+}
+
+export interface RequestLog {
+  ts: number
+  key_id: string
+  key_name: string
+  ip: string
+  model: string
+  mapped_model: string
+  status: number
+  prompt_tokens: number
+  completion_tokens: number
+  latency_ms: number
+  first_token_ms: number
+  stream: boolean
+  error: string
+}
+
+export interface UsageSummary {
+  today_requests: number
+  today_tokens: number
+  today_failed: number
+  week_requests: number
+  week_tokens: number
+  week_failed: number
+  total_requests: number
+  total_tokens: number
+  total_failed: number
+  active_keys: number
+  top_model: string
+  trend: { day: string; requests: number; tokens: number; failed: number }[]
 }
 
 export interface LoginPollResult {

@@ -97,6 +97,8 @@ type StreamChunk struct {
 	Created int64          `json:"created"`
 	Model   string         `json:"model"`
 	Choices []StreamChoice `json:"choices"`
+	// Usage 携带流末尾的 token 用量（上游 include_usage 帧）；非流末帧为 nil。
+	Usage *Usage `json:"usage,omitempty"`
 }
 
 // StreamChoice 是一个流式选择项。

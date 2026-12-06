@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CyKuang-2001/all2api/internal/domain"
 	"github.com/CyKuang-2001/all2api/internal/protocol"
@@ -43,7 +44,7 @@ func TestStreamErrorPayloadIsValidJSON(t *testing.T) {
 	// 直接调用 stream 需要 flusher——httptest.ResponseRecorder 支持 Flush。
 	h.stream(rec, req, &failingProvider{}, "m1", &protocol.ChatRequest{
 		Model: "m1", Messages: []protocol.ChatMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}}, Stream: true,
-	})
+	}, time.Now(), "", "", "")
 
 	body := rec.Body.String()
 	// 提取 data: 行并断言 JSON 合法。
