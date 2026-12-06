@@ -331,6 +331,20 @@ function fmtCredits(v: number | null | undefined) {
   return Number.isInteger(v) ? String(v) : v.toFixed(2)
 }
 
+// 接入信息：Base URL 以浏览器地址推断（同源部署）。
+const apiBase = `${window.location.origin}/v1`
+
+function copyText(label: string, text: string) {
+  navigator.clipboard.writeText(text).then(() => {
+    error.value = ''
+    copyTip.value = `${label} 已复制`
+    window.setTimeout(() => { copyTip.value = '' }, 1500)
+  }).catch(() => {
+    error.value = '复制失败，请手动选择文本复制'
+  })
+}
+const copyTip = ref('')
+
 function maskKey(key: string) {
   if (key.length <= 10) return key
   return key.slice(0, 6) + '••••••' + key.slice(-4)
@@ -408,6 +422,20 @@ onMounted(() => {
           <div class="toolbar">
             <button class="tool" @click="load(); loadAccounts()">↻ 刷新</button>
             <button class="tool primary" @click="addDialogOpen = !addDialogOpen">＋ 添加账号</button>
+          </div>
+        </div>
+
+        <!-- 接入信息栏：调用方 Base URL 与接口路径 -->
+        <div class="info-bar">
+          <div class="info-line">
+            <span class="info-label">Chat 接口</span>
+            <code>/chat/completions</code>
+            <button class="mini" @click="copyText('Chat 接口', '/chat/completions')">复制</button>
+          </div>
+          <div class="info-line">
+            <span class="info-label">Base URL</span>
+            <code>{{ apiBase }}</code>
+            <button class="mini" @click="copyText('Base URL', apiBase)">复制</button>
           </div>
         </div>
 
@@ -600,6 +628,7 @@ onMounted(() => {
       </section>
     </main>
   </div>
+  <div v-if="copyTip" class="copy-tip">{{ copyTip }}</div>
 </template>
 
 <style>
@@ -725,6 +754,14 @@ textarea { width: 100%; padding: 10px 12px; font-size: 13px; font-family: ui-mon
 .credits-num { font-weight: 600; font-variant-numeric: tabular-nums; }
 .credits-num.low { color: #d97706; }
 .mini-pill { padding: 1px 8px; font-size: 10px; }
+.info-bar { background: var(--muted); border-radius: 18px; padding: 12px 16px; margin-bottom: 14px;
+  display: flex; flex-direction: column; gap: 8px; }
+.info-line { display: flex; align-items: center; gap: 10px; }
+.info-label { font-size: 12px; color: var(--fg2); width: 72px; flex-shrink: 0; }
+.info-line code { font-size: 13px; }
+.copy-tip { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+  background: var(--primary); color: var(--primary-fg); padding: 8px 18px; border-radius: 999px;
+  font-size: 13px; z-index: 60; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
 .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; }
 .pill.on { background: #ecfdf5; color: var(--ok); }
 .pill.off { background: var(--muted); color: var(--fg2); }
