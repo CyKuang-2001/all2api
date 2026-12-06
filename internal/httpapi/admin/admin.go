@@ -394,20 +394,24 @@ func (h *Handler) refreshModels(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []refreshed
 	for _, p := range h.registry.All() {
+		// echo 是内置验证 Provider，跳过刷新。
+		if p.Name() == "echo" {
+			continue
+		}
 		models := p.Models()
-		// 优先实时拉取（ModelsRefresher）；失败回落静态清单。
+		// 优先实时拉取（ModelsRefresher）；失败返回空清单——
+		// 以实时为准，不回落写死列表（获取不到就如实同步为空）。
+		var fetchErr string
 		if refresher, ok := p.(provider.ModelsRefresher); ok {
-			if live, err := refresher.RefreshModels(); err == nil && len(live) > 0 {
+			if live, err := refresher.RefreshModels(); err == nil {
 				models = live
-			} else if err != nil {
-				item := refreshed{Provider: p.Name(), Models: models, Error: err.Error()}
-				h.syncProviderModels(p, models)
-				out = append(out, item)
-				continue
+			} else {
+				fetchErr = err.Error()
+				models = nil
 			}
 		}
-		item := refreshed{Provider: p.Name(), Models: models}
-		h.syncProviderModels(p, models)
+		item := refreshed{Provider: p.Name(), Models: models, Error: fetchErr}
+		h.replaceProviderModels(p.Name(), models)
 		out = append(out, item)
 	}
 	if err := h.persist(); err != nil {
@@ -417,25 +421,31 @@ func (h *Handler) refreshModels(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"refreshed": out})
 }
 
-// syncProviderModels 把模型清单同步进 state（新增/恢复启用，不删除手动条目）。
-func (h *Handler) syncProviderModels(p provider.Provider, models []string) {
+// replaceProviderModels 全量同步某 Provider 的模型：新清单为准，
+// 清单外该 Provider 的旧条目移除（凭据缺失/上游失败时清空，如实呈现“无法获取”）。
+func (h *Handler) replaceProviderModels(providerName string, models []string) {
 	h.mu.Lock()
-	for _, m := range models {
-		exists := false
-		for i := range h.state.Models {
-			if h.state.Models[i].Name == m {
-				exists = true
-				h.state.Models[i].Enable = true
-				break
-			}
+	defer h.mu.Unlock()
+	// 保留旧条目的启停状态（同名模型仍存在时）。
+	prevEnable := map[string]bool{}
+	var kept []domain.ModelEntry
+	for _, m := range h.state.Models {
+		if m.Provider == providerName {
+			prevEnable[m.Name] = m.Enable
+			continue // 旧条目全部移出，下面按新清单重建
 		}
-		if !exists {
-			h.state.Models = append(h.state.Models, domain.ModelEntry{
-				Name: m, Provider: p.Name(), Actual: m, Enable: true,
-			})
-		}
+		kept = append(kept, m)
 	}
-	h.mu.Unlock()
+	for _, name := range models {
+		enable := true
+		if e, ok := prevEnable[name]; ok {
+			enable = e // 沿用用户手动停用状态
+		}
+		kept = append(kept, domain.ModelEntry{
+			Name: name, Provider: providerName, Actual: name, Enable: enable,
+		})
+	}
+	h.state.Models = kept
 }
 func (h *Handler) addAccount(w http.ResponseWriter, r *http.Request) {
 	var in struct {

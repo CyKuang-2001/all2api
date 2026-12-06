@@ -46,14 +46,11 @@ func TestBuildWithWorkBuddy(t *testing.T) {
 	if _, ok := a.Registry.Get("workbuddy"); !ok {
 		t.Fatal("workbuddy provider not registered")
 	}
-	found := false
+	// 模型不预写 state（启动不探测上游）：模型由面板「一键刷新」注入。
 	for _, m := range a.State.Models {
-		if m.Name == "wb-deepseek" && m.Provider == "workbuddy" {
-			found = true
+		if m.Provider == "workbuddy" {
+			t.Fatalf("workbuddy model should not be pre-seeded: %+v", m)
 		}
-	}
-	if !found {
-		t.Fatalf("wb-deepseek not in state: %+v", a.State.Models)
 	}
 }
 

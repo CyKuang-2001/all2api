@@ -64,17 +64,8 @@ func Build(cfg config.Config) (*Application, error) {
 		if err := reg.Register(wb); err != nil {
 			return nil, fmt.Errorf("注册 WorkBuddy provider 失败: %w", err)
 		}
-		// 将 WorkBuddy 模型写入状态，供 /v1/models 与模型解析使用。
-		for _, m := range wb.Models() {
-			if !hasModel(st, m) {
-				st.Models = append(st.Models, domain.ModelEntry{
-					Name: m, Provider: wb.Name(), Actual: m, Enable: true,
-				})
-			}
-		}
-		if err := store.Save(st); err != nil {
-			return nil, fmt.Errorf("保存 WorkBuddy 模型状态失败: %w", err)
-		}
+		// WorkBuddy 模型不预写 state：启动不发起上游探测；
+		// 模型清单由面板「一键刷新」实时拉取后注入。
 	}
 	// CodeArts Provider 按配置启用；无凭据时也能启动（运行时模型探测失败会走配置兜底）。
 	if cfg.CodeArts.Enable {

@@ -155,9 +155,24 @@ func (p *Provider) RefreshModels() ([]string, error) {
 	return p.FetchModelsDynamic(target)
 }
 
-// Models 返回 WorkBuddy 提供的模型名（首版固定）。
+// Models 返回模型清单：有凭据时实时从上游拉取；无凭据或拉取失败返回空
+// （不写死模型名——上游清单以真实获取为准，获取不到就如实为空）。
 func (p *Provider) Models() []string {
-	return []string{"wb-deepseek", "wb-claude", "wb-gpt"}
+	p.muCred.Lock()
+	var target *Credential
+	if len(p.creds) > 0 {
+		target = p.creds[0]
+	}
+	p.muCred.Unlock()
+	if target == nil {
+		return nil
+	}
+	models, err := p.FetchModelsDynamic(target)
+	if err != nil {
+		log.Printf("WARN workbuddy 模型清单获取失败（返回空，可稍后重试刷新）: %v", err)
+		return nil
+	}
+	return models
 }
 
 // pickCredential 轮转选择一个凭据。

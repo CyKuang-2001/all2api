@@ -95,6 +95,20 @@ func (p *Provider) ProbeRawForTesting() []byte {
 	return p.probe.lastRaw
 }
 
+// RefreshModels 强制探测上游实时清单（实现 provider.ModelsRefresher）。
+// 绕过缓存与冷却；无凭据返回空（不回落配置兜底——实时清单以真实获取为准）。
+func (p *Provider) RefreshModels() ([]string, error) {
+	if len(p.creds) == 0 {
+		return nil, fmt.Errorf("没有可用凭据，无法从上游拉取模型")
+	}
+	// 重置缓存与冷却，强制全新探测。
+	p.probe.mu.Lock()
+	p.probe.models = nil
+	p.probe.lastFail = time.Time{}
+	p.probe.mu.Unlock()
+	return p.probeModels()
+}
+
 // probeModels 发起探测并写缓存。
 func (p *Provider) probeModels() ([]string, error) {
 	p.probe.mu.Lock()
