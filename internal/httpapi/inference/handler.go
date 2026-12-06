@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -95,9 +96,9 @@ func (h *Handler) resolve(name string) (domain.ModelEntry, bool) {
 }
 
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 	var req protocol.ChatRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err := dec.Decode(&req); err != nil {
+	if err := json.Unmarshal(raw, &req); err != nil {
 		protocol.WriteError(w, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("请求体解析失败: %v", err))
 		return
 	}
