@@ -42,18 +42,11 @@ func New(cfg Config) (*Provider, error) {
 	if err != nil {
 		creds = nil
 	}
-	// 聊天使用无总超时的客户端；单次读取超时由 Transport + context 管。
-	tr := &http.Transport{
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: cfg.Timeout,
-	}
 	return &Provider{
-		cfg:        cfg,
-		creds:      creds,
-		httpClient: &http.Client{Transport: tr},
+		cfg:   cfg,
+		creds: creds,
+		// 出站连接加固（transport.go，对齐 workbuddy2api）：禁 h2、缩短空闲池、4xx 清池。
+		httpClient: &http.Client{Transport: newOutboundTransport()},
 	}, nil
 }
 
@@ -230,6 +223,9 @@ func (p *Provider) doRequest(ctx context.Context, req *protocol.ChatRequest, mod
 		log.Printf("DIAG outbound 4xx body saved: %s", name)
 	}
 	if resp.StatusCode >= 400 {
+		// 被上游拦截（WAF 绑定连接标记）的连接立即清出空闲池，
+		// 防止后续请求复用同一条被标记连接持续 11-128（transport.go 对齐参考 roundTripCloseIdle）。
+		roundTripCloseIdle(p.httpClient.Transport)
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		kind := classify(resp.StatusCode, string(raw))
